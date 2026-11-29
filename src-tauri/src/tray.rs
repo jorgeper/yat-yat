@@ -62,13 +62,23 @@ fn icon_path(app: &AppHandle, state: TrayState) -> anyhow::Result<std::path::Pat
         TrayState::Recording => "tray-recording.png",
         TrayState::Processing => "tray-processing.png",
     };
-    Ok(app
-        .path()
-        .resolve(format!("resources/{name}"), tauri::path::BaseDirectory::Resource)?)
+    tray_resource(app, name)
+}
+
+fn tray_resource(app: &AppHandle, name: &str) -> anyhow::Result<std::path::PathBuf> {
+    let prefix = if cfg!(target_os = "windows") { "windows-" } else { "" };
+    Ok(app.path().resolve(
+        format!("resources/{prefix}{name}"),
+        tauri::path::BaseDirectory::Resource,
+    )?)
 }
 
 /// Human label for the hotkey shown in the menu ("Right ⌘", "⌃ Space", ...).
 pub fn hotkey_label(binding: &str) -> String {
+    format_hotkey_label(binding, cfg!(target_os = "windows"))
+}
+
+fn format_hotkey_label(binding: &str, windows: bool) -> String {
     binding
         .split('+')
         .map(|part| {
@@ -77,19 +87,23 @@ pub fn hotkey_label(binding: &str) -> String {
                 p if p.ends_with("_left") => ("Left ", p.trim_end_matches("_left")),
                 p => ("", p),
             };
-            let symbol = match base {
-                "command" | "super" | "meta" => "⌘",
-                "option" | "alt" => "⌥",
-                "ctrl" | "control" => "⌃",
-                "shift" => "⇧",
-                "escape" | "esc" => "Esc",
-                "space" => "Space",
-                other => return format!("{side}{}", capitalize(other)),
+            let symbol = match (base, windows) {
+                ("command" | "super" | "meta", true) => "Win",
+                ("option" | "alt", true) => "Alt",
+                ("ctrl" | "control", true) => "Ctrl",
+                ("shift", true) => "Shift",
+                ("command" | "super" | "meta", false) => "⌘",
+                ("option" | "alt", false) => "⌥",
+                ("ctrl" | "control", false) => "⌃",
+                ("shift", false) => "⇧",
+                ("escape" | "esc", _) => "Esc",
+                ("space", _) => "Space",
+                (other, _) => return format!("{side}{}", capitalize(other)),
             };
             format!("{side}{symbol}")
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(if windows { " + " } else { " " })
 }
 
 fn capitalize(s: &str) -> String {
@@ -181,7 +195,7 @@ pub fn create(app: &AppHandle) -> anyhow::Result<()> {
     MENU_STATE.store(TrayState::Idle.to_u8(), Ordering::SeqCst);
     let mut builder = TrayIconBuilder::with_id("yat-yat-tray")
         .icon(icon)
-        .icon_as_template(true)
+        .icon_as_template(cfg!(target_os = "macos"))
         .tooltip("Yat Yat")
         .show_menu_on_left_click(true)
         .menu(&build_menu(app, TrayState::Idle)?)
@@ -200,7 +214,7 @@ fn set_template_icon(app: &AppHandle, path: std::path::PathBuf) {
     if let Some(tray) = app.try_state::<TrayIcon>() {
         if let Ok(icon) = tauri::image::Image::from_path(path) {
             let _ = tray.set_icon(Some(icon));
-            let _ = tray.set_icon_as_template(true);
+            let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
         }
     }
 }
@@ -218,10 +232,7 @@ pub fn wiggle(app: &AppHandle) {
         .name("tray-wiggle".into())
         .spawn(move || {
             for n in 1..=4u8 {
-                if let Ok(path) = app.path().resolve(
-                    format!("resources/tray-wiggle-{n}.png"),
-                    tauri::path::BaseDirectory::Resource,
-                ) {
+                if let Ok(path) = tray_resource(&app, &format!("tray-wiggle-{n}.png")) {
                     set_template_icon(&app, path);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(70));
@@ -239,13 +250,13 @@ pub fn set_state(app: &AppHandle, state: TrayState) {
     if let Some(tray) = app.try_state::<TrayIcon>() {
         if let Some(icon) = state_icon(app, state) {
             let _ = tray.set_icon(Some(icon));
-            // All states are template icons. SPEC7 FR-T1 wanted the
+            // macOS uses template icons. SPEC7 FR-T1 wanted the
             // recording dot in color, but macOS 26 wraps the recording
             // app's status item in the system's orange privacy capsule
             // and substitutes a generic glyph for non-template icons —
             // template alpha keeps OUR mic-with-dot rendering inside it
             // (divergence noted in docs/ARCHITECTURE.md).
-            let _ = tray.set_icon_as_template(true);
+            let _ = tray.set_icon_as_template(cfg!(target_os = "macos"));
         }
         // The menu's contents only depend on the state (dictate label /
         // enabled flags) — same state, same menu: skip the AppKit rebuild
@@ -307,8 +318,10 @@ mod tests {
 
     #[test]
     fn hotkey_labels_render_human_readable() {
-        assert_eq!(hotkey_label("command_right"), "Right ⌘");
-        assert_eq!(hotkey_label("ctrl+space"), "⌃ Space");
-        assert_eq!(hotkey_label("option_left+shift+a"), "Left ⌥ ⇧ A");
+        assert_eq!(format_hotkey_label("command_right", false), "Right ⌘");
+        assert_eq!(format_hotkey_label("ctrl+space", false), "⌃ Space");
+        assert_eq!(format_hotkey_label("option_left+shift+a", false), "Left ⌥ ⇧ A");
+        assert_eq!(format_hotkey_label("ctrl_right", true), "Right Ctrl");
+        assert_eq!(format_hotkey_label("command+shift+a", true), "Win + Shift + A");
     }
 }

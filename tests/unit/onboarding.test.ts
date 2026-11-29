@@ -67,11 +67,11 @@ describe("U5: firstUnmetStep", () => {
   });
 
   it("non-mac platforms omit mac-specific steps entirely", () => {
-    expect(stepsFor("windows")).toEqual(["welcome", "microphone", "model", "try"]);
+    expect(stepsFor("windows")).toEqual(["welcome", "microphone", "model", "hotkey", "try"]);
     expect(firstUnmetStep({ ...fresh, platform: "windows", microphone: true }, [])).toBe("model");
-    expect(
-      firstUnmetStep({ ...fresh, platform: "windows", microphone: true, modelReady: true }, []),
-    ).toBe("try");
+    const modelReady = { ...fresh, platform: "windows", microphone: true, modelReady: true };
+    expect(firstUnmetStep(modelReady, [])).toBe("hotkey");
+    expect(firstUnmetStep({ ...modelReady, hotkeyConfirmed: true }, [])).toBe("try");
   });
 
   it("try is terminal and always reachable", () => {

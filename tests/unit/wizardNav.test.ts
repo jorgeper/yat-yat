@@ -19,6 +19,7 @@ describe("U7: wizard navigation", () => {
     expect(backTarget("try", "macos")).toBe("model");
     // Windows omits mac-specific steps entirely.
     expect(backTarget("model", "windows")).toBe("microphone");
+    expect(backTarget("try", "windows")).toBe("hotkey");
   });
 
   it("next steps follow the platform step order", () => {

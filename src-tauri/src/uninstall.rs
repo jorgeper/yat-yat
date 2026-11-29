@@ -172,36 +172,34 @@ fn trash_bundle(bundle: &Path) {
 }
 
 /// Entry point for the `uninstall_app` command.
-pub fn execute(app: &tauri::AppHandle, keep_data: bool) {
+pub fn execute(app: &tauri::AppHandle, keep_data: bool) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     execute_macos(app, keep_data);
 
     #[cfg(target_os = "windows")]
     {
-        let _ = keep_data; // the NSIS uninstaller owns data removal (hooks.nsh)
-        if let Some(uninst) = std::env::current_exe()
+        let uninstaller = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|d| d.join("uninstall.exe")))
             .filter(|p| p.exists())
-        {
-            if let Err(e) = std::process::Command::new(uninst).spawn() {
-                log::warn!("uninstall: launching NSIS uninstaller failed: {e}");
-                return;
-            }
-            let app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(600));
-                app.exit(0);
-            });
-        } else {
-            log::warn!("uninstall: NSIS uninstaller not found next to the binary");
+            .ok_or_else(|| anyhow::anyhow!("The Windows uninstaller is missing."))?;
+        let mut command = std::process::Command::new(uninstaller);
+        if keep_data {
+            command.arg("/KEEPAPPDATA");
         }
+        command.spawn()?;
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            app.exit(0);
+        });
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, keep_data);
     }
+    Ok(())
 }
 
 #[cfg(test)]

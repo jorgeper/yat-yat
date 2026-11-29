@@ -16,10 +16,17 @@ const KIND_LABELS: Record<UninstallPlanItem["kind"], string> = {
   saved_state: "Saved window state",
 };
 
-export default function UninstallDialog({ onClose }: { onClose(): void }) {
+export default function UninstallDialog({
+  platform,
+  onClose,
+}: {
+  platform: string;
+  onClose(): void;
+}) {
   const [keepData, setKeepData] = useState(false);
   const [plan, setPlan] = useState<UninstallPlanItem[] | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,7 +35,9 @@ export default function UninstallDialog({ onClose }: { onClose(): void }) {
       .then((items) => {
         if (!cancelled) setPlan(items);
       })
-      .catch(console.error);
+      .catch((error) => {
+        if (!cancelled) setError(String(error));
+      });
     return () => {
       cancelled = true;
     };
@@ -43,12 +52,13 @@ export default function UninstallDialog({ onClose }: { onClose(): void }) {
   }, [onClose, removing]);
 
   const confirm = async () => {
+    setError(null);
     setRemoving(true);
     try {
       await api.uninstallApp(keepData);
       // On macOS the app quits moments later; nothing left to do here.
-    } catch (e) {
-      console.error("uninstall failed:", e);
+    } catch (error) {
+      setError(String(error));
       setRemoving(false);
     }
   };
@@ -64,7 +74,7 @@ export default function UninstallDialog({ onClose }: { onClose(): void }) {
           <p className="update-line">Removing… Yat Yat will quit by itself.</p>
         ) : (
           <>
-            <p className="update-line">This removes the app and everything it stored:</p>
+            <p className="update-line">Uninstalling removes the app and the items listed below.</p>
             <div className="uninstall-items">
               {(plan ?? []).map((item) => (
                 <div className="row uninstall-row" data-testid="uninstall-item" key={item.path}>
@@ -81,20 +91,34 @@ export default function UninstallDialog({ onClose }: { onClose(): void }) {
                 type="checkbox"
                 data-testid="uninstall-keep-data"
                 checked={keepData}
-                onChange={(e) => setKeepData(e.target.checked)}
+                onChange={(e) => {
+                  setPlan(null);
+                  setError(null);
+                  setKeepData(e.target.checked);
+                }}
               />
               <span>Keep my settings &amp; history (models are still removed)</span>
             </label>
-            <p className="update-line" style={{ opacity: 0.75 }}>
-              Two things macOS won't let apps remove: the Menu Bar allowance (System
-              Settings → Menu Bar) and a Dock pin, if you added one. The app itself
-              moves to the Trash.
-            </p>
+            {platform === "macos" && (
+              <p className="update-line" style={{ opacity: 0.75 }}>
+                The app moves to the Trash. You can remove the Menu Bar allowance
+                in System Settings and unpin the app from the Dock.
+              </p>
+            )}
+            {platform === "windows" && (
+              <p className="update-line">Continue in the Windows uninstaller to finish.</p>
+            )}
+            {error && <p className="update-line" role="alert">{error}</p>}
             <div className="actions">
               <button className="btn" data-testid="uninstall-cancel" onClick={onClose}>
                 Cancel
               </button>
-              <button className="btn danger" data-testid="uninstall-confirm" onClick={confirm}>
+              <button
+                className="btn danger"
+                data-testid="uninstall-confirm"
+                disabled={plan === null}
+                onClick={confirm}
+              >
                 Uninstall
               </button>
             </div>

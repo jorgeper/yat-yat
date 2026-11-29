@@ -275,6 +275,7 @@ button:focus-visible {
 /* Hotkey recorder */
 .hotkey-chip {
   font-family: var(--mono);
+  color: var(--text);
   font-size: 13px;
   background: var(--panel-2);
   border: 1px solid var(--hairline);
@@ -494,6 +495,27 @@ button:focus-visible {
   font-size: 12px;
 }
 
+.preview-stage .preview-pill.large {
+  width: 424px;
+  height: 76px;
+  border-radius: 20px;
+  gap: 18px;
+  padding: 0 24px;
+}
+
+.preview-stage .preview-pill.large .fx-canvas {
+  height: 46px;
+}
+
+.preview-stage .preview-pill.large .rec-dot {
+  width: 13px;
+  height: 13px;
+}
+
+.preview-stage .preview-pill.large .pill-timer {
+  font-size: 18px;
+}
+
 /* SPEC16 FR-U1 + owner follow-up: preview + segmented control stay pinned
    at the top of the Appearance scroll; the galleries scroll beneath. */
 /* The Appearance section drops the scroller's own top padding — a sticky
@@ -600,10 +622,21 @@ button:focus-visible {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
+  overflow-y: auto;
   gap: 18px;
   padding: 40px;
   text-align: center;
+}
+
+.onboarding > * {
+  flex-shrink: 0;
+}
+
+.onboarding-readiness {
+  width: 340px;
+  max-width: 100%;
+  text-align: left;
 }
 
 .onboarding h1 {
@@ -1078,8 +1111,9 @@ body.overlay-body {
 /* The regular recording box (the default) is the compact one scaled by
    1.25: a 360 x 70 window against 288 x 56. Height-keyed so the frontend
    needs no size flag — the pill fills the overlay window, whose other
-   heights are 56 (compact), 64 (notices) and 110 (live). */
-@media (min-height: 66px) and (max-height: 99px) {
+   heights are 56 (compact), 64 (notices), 84 (large), 110 (live), and
+   132 (large live). */
+@media (min-height: 66px) and (max-height: 79px) {
   .pill {
     border-radius: 17px;
   }
@@ -1107,5 +1141,49 @@ body.overlay-body {
   .pill-cancel-space {
     width: 25px;
     height: 25px;
+  }
+}
+
+@media (min-height: 80px) and (max-height: 99px), (min-height: 124px) and (max-height: 145px) {
+  .pill {
+    border-radius: 20px;
+  }
+
+  .pill-row {
+    padding: 0 24px;
+    gap: 18px;
+  }
+
+  .fx-canvas {
+    height: 46px;
+  }
+
+  .rec-dot {
+    width: 13px;
+    height: 13px;
+  }
+
+  .pill-timer {
+    font-size: 18px;
+    min-width: 58px;
+  }
+
+  .pill-cancel,
+  .pill-cancel-space {
+    width: 30px;
+    height: 30px;
+  }
+
+  .pill.live {
+    border-radius: 20px;
+    padding: 14px 22px 12px;
+  }
+
+  .live-text {
+    max-height: 64px;
+  }
+
+  .live-text p {
+    font-size: 17px;
   }
 }

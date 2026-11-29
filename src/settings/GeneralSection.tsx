@@ -8,12 +8,14 @@ import { Toggle } from "./SettingsApp";
 import UninstallDialog from "./UninstallDialog";
 
 export default function GeneralSection({
+  platform,
   settings,
   save,
   history,
   refreshHistory,
   rerunSetup,
 }: {
+  platform: string;
   settings: Settings;
   save: (s: Settings) => Promise<void>;
   history: HistoryEntry[];
@@ -41,7 +43,11 @@ export default function GeneralSection({
         <div className="row">
           <div>
             <div className="row-label">Launch at login</div>
-            <div className="row-sub">Yat Yat starts with your Mac and waits in the menu bar.</div>
+            <div className="row-sub">
+              {platform === "macos"
+                ? "Yat Yat starts when you log in and waits in the menu bar."
+                : "Yat Yat starts when you sign in and waits in the system tray."}
+            </div>
           </div>
           <Toggle
             checked={settings.launch_at_login}
@@ -214,7 +220,9 @@ export default function GeneralSection({
           </button>
         </div>
       </div>
-      {uninstallOpen && <UninstallDialog onClose={() => setUninstallOpen(false)} />}
+      {uninstallOpen && (
+        <UninstallDialog platform={platform} onClose={() => setUninstallOpen(false)} />
+      )}
 
       <div className="section-title">Recent transcriptions</div>
       <div className="card" data-testid="history-list">

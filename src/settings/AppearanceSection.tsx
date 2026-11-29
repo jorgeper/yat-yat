@@ -40,7 +40,10 @@ export default function AppearanceSection({
   const pageVisible = usePageVisible();
   const previewEffect = settings.overlay_effect;
   const previewTheme = settings.overlay_theme;
-  const compact = settings.overlay_size === "compact";
+  const sizes = { compact: "Compact", regular: "Regular", large: "Large" } as const;
+  const previewSize = settings.overlay_size === "compact" || settings.overlay_size === "large"
+    ? settings.overlay_size
+    : "regular";
 
   const loadUserThemes = useCallback(() => {
     // Edited theme files may resolve differently now — let the overlay's
@@ -86,7 +89,7 @@ export default function AppearanceSection({
       engineRef.current = null;
       engine.dispose();
     };
-  }, [previewEffect, pageVisible, compact]);
+  }, [previewEffect, pageVisible, previewSize]);
 
   return (
     <>
@@ -95,7 +98,7 @@ export default function AppearanceSection({
         <div className="section-title">Preview</div>
         <div className="preview-stage" data-testid="appearance-preview">
           <div
-            className={`pill nh-preview nh-theme visible preview-pill ${compact ? "compact" : ""}`}
+            className={`pill nh-preview nh-theme visible preview-pill ${previewSize}`}
             data-testid="preview-pill"
           >
             <span className="rec-dot" />
@@ -104,14 +107,14 @@ export default function AppearanceSection({
           </div>
         </div>
         <div className="size-switch" data-testid="size-switch">
-          {(["regular", "compact"] as const).map((size) => (
+          {Object.entries(sizes).map(([size, label]) => (
             <button
               key={size}
-              className={(compact ? "compact" : "regular") === size ? "selected" : ""}
+              className={previewSize === size ? "selected" : ""}
               data-testid={`size-${size}`}
               onClick={() => save({ ...settings, overlay_size: size })}
             >
-              {size === "regular" ? "Regular" : "Compact"}
+              {label}
             </button>
           ))}
         </div>

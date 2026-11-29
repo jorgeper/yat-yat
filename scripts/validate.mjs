@@ -4,11 +4,14 @@
 
 import { execSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const env = { ...process.env, PATH: `${homedir()}/.cargo/bin:${process.env.PATH}` };
+const env = {
+  ...process.env,
+  PATH: [join(homedir(), ".cargo", "bin"), process.env.PATH].join(delimiter),
+};
 
 const steps = [
   {

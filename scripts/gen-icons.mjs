@@ -159,3 +159,43 @@ trayIcon("tray-processing.png", (px, py) =>
     union(yatMicSdf(px, py, delta), sdCircle(px, py, 36.5, 7.5, 5.5)),
   );
 });
+
+// Windows paints the pixels as supplied. Enlarge the face for small tray
+// sizes and keep the cream microphone on the app icon's purple background.
+function windowsTrayIcon(name, status, tilt = -6) {
+  const radians = tilt * Math.PI / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  trayIcon(`windows-tray-${name}.png`, (x, y) => sdRoundRect(x, y, 22, 22, 42, 42, 9),
+    (x, y) => {
+      if (status && sdCircle(x, y, 35, 34, 8) <= 0) {
+        if (sdCircle(x, y, 35, 34, 6) > 0) return [48, 43, 108];
+        return status === "recording" ? [255, 75, 96] : [255, 203, 91];
+      }
+      const dx = x - 22;
+      const dy = y - 22;
+      const px = dx * cos + dy * sin + 22;
+      const py = -dx * sin + dy * cos + 22;
+      const mouth = union(
+        sdSegment(px, py, 17, 22, 22, 25) - 1.6,
+        sdSegment(px, py, 22, 25, 27, 22) - 1.6,
+      );
+      if (union(sdCircle(px, py, 16.5, 16, 1.9), sdCircle(px, py, 27.5, 16, 1.9), mouth) <= 0) {
+        return [50, 44, 111];
+      }
+      if (union(
+        sdRoundRect(px, py, 22, 17.5, 24, 25, 11),
+        sdSegment(px, py, 22, 29, 22, 35) - 1.7,
+        sdSegment(px, py, 16.5, 36, 27.5, 36) - 1.7,
+      ) <= 0) return [255, 250, 239];
+      return [76, 69, 168];
+    },
+  );
+}
+
+windowsTrayIcon("idle");
+windowsTrayIcon("recording", "recording");
+windowsTrayIcon("processing", "processing");
+[-8, 8, -4, 0].forEach((delta, i) => {
+  windowsTrayIcon(`wiggle-${i + 1}`, "recording", -6 + delta);
+});

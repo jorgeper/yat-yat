@@ -77,9 +77,13 @@ Microphone. Inference currently runs on CPU on Windows (GPU/Vulkan
 acceleration is blocked on an upstream build issue — see BLOCKERS.md);
 smaller models like Whisper Tiny/Small and Parakeet stay comfortably fast.
 
+Setup lets you keep Right Ctrl or pick another dictation shortcut before
+trying it. To change it later, open Settings → Hotkey from the tray icon.
+
 ## How it works
 
-1. Press **Right ⌘** (configurable, bare modifier keys supported). A small pill
+1. Press **Right ⌘** on macOS or **Right Ctrl** on Windows (configurable,
+   bare modifier keys supported). A small pill
    appears with a live waveform — the app you're typing in keeps focus. While
    recording, the menu-bar mic carries a **red dot** so there's always an
    ambient "mic is live" indicator, and a soft sound cue (Settings →
@@ -112,7 +116,7 @@ One-Bit, Clay, Graphite, Sorbet, Lagoon, Peony, Wisteria, Fog — each a ramp
 of hues plus the box's surface and typeface. **Effect** is one of seven
 voice-driven visualizers: Ribbon, Filaments, Trace, Halftone, Stardust, Mesh
 and Constellation. A live preview runs the real engine on fake voice, and a
-switch under it picks the box size, Regular or Compact. You can also write your own theme as a single CSS file — see
+switch under it offers Compact, Regular, and Large sizes. You can also write your own theme as a single CSS file — see
 [THEMES.md](THEMES.md) for the contract and the drop-in folder.
 
 ## Live transcription
@@ -266,7 +270,7 @@ older build.)
 
 ## Build
 
-Prerequisites: Rust (stable), Node 20+, Xcode Command Line Tools, cmake.
+On macOS, use Rust, Node 20+, Xcode Command Line Tools, and CMake.
 
 ```bash
 npm install
@@ -274,6 +278,23 @@ npm run tauri build        # produces the .app under src-tauri/target/release/bu
 npm run tauri dev          # development mode
 npm run validate           # full test harness (R, U, E, I suites)
 ```
+
+On Windows x64, use Node 22, Rust 1.96.1 with the MSVC toolchain (the
+release CI pin), Visual Studio 2022 C++ build tools with a Windows SDK,
+CMake, Ninja, LLVM with `libclang.dll`, and the WebView2 Runtime.
+From an x64 Visual Studio Developer PowerShell, with CMake and Ninja on
+`PATH` and `LIBCLANG_PATH` pointing to the directory containing `libclang.dll`:
+
+```powershell
+$env:CMAKE_GENERATOR = "Ninja"
+npm ci
+npx playwright install chromium
+npm run validate
+npm run tauri build -- --no-bundle
+```
+
+The desktop executable is `src-tauri\target\release\yat-yat.exe`. See
+[the release guide](docs/RELEASING.md) for installer and updater signing.
 
 `npm run validate` downloads Whisper Tiny (~75 MB) once into
 `~/.cache/yatyat-validate/` for the integration test; everything else runs
@@ -376,7 +397,8 @@ history" option preserves your configuration for a future reinstall
 (models are removed either way — they're re-downloadable). Two things
 macOS offers no API to remove: the Menu Bar allowance toggle and a Dock
 pin, if you added one. On Windows, use Add/Remove Programs (or the same
-in-app button) — the uninstaller clears app data too. Developers wanting a
+in-app button). The in-app option also lets you keep settings and history.
+Developers wanting a
 scripted scrub: `npm run clean:app`.
 
 Yat Yat has secrets — spoilers in [docs/EASTER-EGGS.md](docs/EASTER-EGGS.md).

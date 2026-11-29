@@ -20,7 +20,9 @@ import {
   type StepId,
 } from "../lib/onboarding";
 import { usePageVisible } from "../lib/usePageVisible";
+import { formatHotkey } from "../lib/hotkey";
 import { backTarget, canNavigateTo, isReview, jumpTarget, nextStep } from "../lib/wizardNav";
+import HotkeySection from "./HotkeySection";
 
 const POLL_MS = 1000;
 const TRAY_POLL_MS = 1500;
@@ -31,6 +33,7 @@ const STEP_NAMES: Record<StepId, string> = {
   accessibility: "Accessibility",
   menubar: "Menu bar",
   model: "Model",
+  hotkey: "Hotkey",
   try: "Try it",
 };
 
@@ -60,7 +63,15 @@ async function readSnapshot(
   const modelReady =
     settings.active_model != null &&
     models.some((m) => m.id === settings.active_model && m.downloaded);
-  return { microphone, accessibility, captureReady, trayVisible, modelReady, platform };
+  return {
+    microphone,
+    accessibility,
+    captureReady,
+    trayVisible,
+    modelReady,
+    platform,
+    hotkeyConfirmed: settings.onboarding_hotkey_confirmed,
+  };
 }
 
 function StatusChip({ ok, checking, label }: { ok: boolean; checking?: boolean; label?: string }) {
@@ -73,12 +84,14 @@ function StatusChip({ ok, checking, label }: { ok: boolean; checking?: boolean; 
 
 export default function Onboarding({
   settings,
+  save,
   models,
   refreshModels,
   startAtWelcome = false,
   onDone,
 }: {
   settings: Settings;
+  save: (settings: Settings) => Promise<void>;
   models: ModelStatus[];
   refreshModels: () => void;
   /** Re-run setup walks from the top (SPEC5 §4.3). Session-only intent. */
@@ -163,7 +176,7 @@ export default function Onboarding({
     const met = stepMet(step, snapshot, skipsRef.current);
     const prev = metRef.current;
     metRef.current = { step, met };
-    if (prev.step === step && !prev.met && met && step !== "try") {
+    if (prev.step === step && !prev.met && met && step !== "try" && step !== "hotkey") {
       setStep(firstUnmetStep(snapshot, skipsRef.current));
     }
   }, [snapshot, step]);
@@ -210,7 +223,10 @@ export default function Onboarding({
 
   if (!step || !snapshot) return null;
 
-  const frontier = firstUnmetStep(snapshot, skipsRef.current);
+  const frontier = firstUnmetStep(
+    { ...snapshot, hotkeyConfirmed: settings.onboarding_hotkey_confirmed },
+    skipsRef.current,
+  );
   const review = isReview(step, frontier, snapshot.platform);
   const back = backTarget(step, snapshot.platform);
   const jump = review ? jumpTarget(step, frontier, snapshot.platform) : null;
@@ -251,9 +267,29 @@ export default function Onboarding({
       {step === "model" && (
         <ModelChoice models={models} refreshModels={refreshModels} onNext={goNext} />
       )}
+      {step === "hotkey" && (
+        <>
+          <h1>Choose your dictation hotkey</h1>
+          <p>
+            Keep the shortcut below or choose your own. You can change it later in Settings → Hotkey.
+          </p>
+          <HotkeySection
+            settings={settings}
+            platform={snapshot.platform}
+            save={save}
+            onContinue={async () => {
+              if (!settings.onboarding_hotkey_confirmed) {
+                await save({ ...settings, onboarding_hotkey_confirmed: true });
+              }
+              goNext();
+            }}
+          />
+        </>
+      )}
       {step === "try" && (
         <TryIt
           snapshot={snapshot}
+          hotkey={settings.hotkey}
           // Red rows jump straight to the broken gate — deliberately not
           // frontier-bounded (a lost permission can sit past the frontier).
           goTo={(s) => {
@@ -318,8 +354,10 @@ function Microphone({ snapshot, met, onNext }: GateStepProps) {
       )}
       {!granted && requested && (
         <p>
-          If no prompt appeared, it was denied before: enable Yat Yat in System Settings →
-          Privacy &amp; Security → Microphone. This screen updates by itself.
+          {snapshot.platform === "windows"
+            ? "In Windows Settings → Privacy & security → Microphone, allow desktop apps to access your microphone."
+            : "If no prompt appeared, enable Yat Yat in System Settings → Privacy & Security → Microphone."}{" "}
+          This screen updates by itself.
         </p>
       )}
       <button
@@ -535,10 +573,12 @@ function ModelChoice({
 
 function TryIt({
   snapshot,
+  hotkey,
   goTo,
   onDone,
 }: {
   snapshot: GateSnapshot;
+  hotkey: string;
   goTo: (s: StepId) => void;
   onDone: () => void;
 }) {
@@ -546,8 +586,8 @@ function TryIt({
     { label: "Microphone", ok: snapshot.microphone, step: "microphone" },
     {
       label: "Hotkey armed",
-      ok: snapshot.accessibility && snapshot.captureReady,
-      step: "accessibility",
+      ok: (snapshot.platform !== "macos" || snapshot.accessibility) && snapshot.captureReady,
+      step: snapshot.platform === "windows" ? "hotkey" : "accessibility",
     },
     ...(snapshot.platform === "macos"
       ? [{ label: "Menu-bar icon", ok: snapshot.trayVisible, step: "menubar" as StepId }]
@@ -558,7 +598,7 @@ function TryIt({
   return (
     <>
       <h1>Try it here</h1>
-      <div className="card" style={{ width: 340, textAlign: "left" }} data-testid="readiness">
+      <div className="card onboarding-readiness" data-testid="readiness">
         {rows.map((r) => (
           <div
             key={r.label}
@@ -572,7 +612,10 @@ function TryIt({
           </div>
         ))}
       </div>
-      <p>Click into the box, press your hotkey, and say something.</p>
+      <p>
+        Click into the box, press <strong>{formatHotkey(hotkey, snapshot.platform)}</strong>,
+        and say something.
+      </p>
       <textarea placeholder="Dictate into me…" data-testid="try-box" style={{ maxWidth: 420 }} />
       <button className="btn primary" data-testid="onboarding-finish" onClick={onDone}>
         Finish setup

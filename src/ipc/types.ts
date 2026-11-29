@@ -30,7 +30,7 @@ export interface Settings {
   whisper_language: string;
   overlay_effect: string;
   overlay_theme: string;
-  // "regular" or "compact" — the recording box's size.
+  // "compact", "regular", or "large" — the recording box's size.
   overlay_size: string;
   focus_guard: boolean;
   sound_cues: boolean;
@@ -41,6 +41,7 @@ export interface Settings {
   active_model: string | null;
   onboarding_complete: boolean;
   onboarding_skips: string[];
+  onboarding_hotkey_confirmed: boolean;
   // SPEC15 FR-L4: server-owned like active_model — written by Rust at every
   // launch; a whole-object UI save never clobbers it.
   last_run_version: string;
@@ -170,6 +171,7 @@ export function defaultSettings(): Settings {
     active_model: null,
     onboarding_complete: false,
     onboarding_skips: [],
+    onboarding_hotkey_confirmed: false,
     last_run_version: "",
   };
 }

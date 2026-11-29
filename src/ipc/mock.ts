@@ -112,6 +112,7 @@ interface MockModelState {
 }
 
 const params = new URLSearchParams(window.location.search);
+const platform = params.get("platform") === "windows" ? "windows" : "macos";
 const onboardingMode = params.get("onboarding") === "1";
 // ?grant=microphone,accessibility,capture,menubar pre-grants permissions
 // (E9e resume tests).
@@ -129,6 +130,7 @@ function loadPersistedSettings(): Partial<Settings> {
 const state = {
   settings: {
     ...defaultSettings(),
+    ...(platform === "windows" ? { hotkey: "ctrl_right" } : {}),
     onboarding_complete: !onboardingMode,
     // Onboarding mode starts with no model at all (the model step is a gate).
     active_model: onboardingMode || params.get("noModel") === "1" ? null : "whisper-tiny",
@@ -351,7 +353,7 @@ async function invoke(command: string, args?: Record<string, unknown>): Promise<
         version: "0.1.0-mock",
         can_paste: state.permissions.accessibility,
         capture_ready: state.permissions.captureReady,
-        platform: "macos",
+        platform,
       };
     case "open_settings":
       return;

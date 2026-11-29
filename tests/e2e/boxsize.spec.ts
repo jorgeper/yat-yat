@@ -42,6 +42,15 @@ test("E24a: the size switch resizes the preview, saves, and survives a reload", 
   await page.reload();
   await page.getByTestId("nav-appearance").click();
   await expect(page.getByTestId("size-compact")).toHaveClass(/selected/);
+
+  await page.getByTestId("size-large").click();
+  await expect(page.getByTestId("size-large")).toHaveClass(/selected/);
+  await expect.poll(async () => Math.round((await pill.boundingBox())!.width)).toBe(424);
+  expect(Math.round((await pill.boundingBox())!.height)).toBe(76);
+  expect((await lastSaved(page))?.overlay_size).toBe("large");
+  await page.reload();
+  await page.getByTestId("nav-appearance").click();
+  await expect(page.getByTestId("size-large")).toHaveClass(/selected/);
 });
 
 test("E24b: color and effect are independent — changing one leaves the other", async ({

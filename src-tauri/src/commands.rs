@@ -237,21 +237,24 @@ pub fn list_input_devices() -> Vec<String> {
 
 #[tauri::command]
 pub fn start_hotkey_capture(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
+    #[cfg(target_os = "windows")]
+    crate::init_capture(&app).map_err(err)?;
     let hotkeys = state.hotkeys.lock().unwrap();
     match hotkeys.as_ref() {
-        Some(service) => {
-            service.start_capture(app.clone());
-            Ok(())
+        Some(service) => service.start_capture(app).map_err(err),
+        None if cfg!(target_os = "macos") => {
+            Err("keyboard capture is not initialized (grant Accessibility first)".into())
         }
-        None => Err("keyboard capture is not initialized (grant Accessibility first)".into()),
+        None => Err("Could not start Windows keyboard capture. Restart Yat Yat and try again.".into()),
     }
 }
 
 #[tauri::command]
-pub fn stop_hotkey_capture(state: State<AppState>) {
+pub fn stop_hotkey_capture(state: State<AppState>) -> CmdResult<()> {
     if let Some(service) = state.hotkeys.lock().unwrap().as_ref() {
-        service.stop_capture();
+        service.stop_capture().map_err(err)?;
     }
+    Ok(())
 }
 
 /// Initialize global hotkeys + paste after permissions are confirmed
@@ -319,8 +322,11 @@ pub fn get_uninstall_plan(
 /// (macOS) or a hand-off to the NSIS uninstaller (Windows). Runs off the
 /// IPC thread; the app exits shortly after.
 #[tauri::command]
-pub fn uninstall_app(app: AppHandle, keep_data: bool) {
-    std::thread::spawn(move || crate::uninstall::execute(&app, keep_data));
+pub async fn uninstall_app(app: AppHandle, keep_data: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::uninstall::execute(&app, keep_data))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 /// SPEC12 §2: the dance-egg tray wiggle. Cosmetic only; the overlay already

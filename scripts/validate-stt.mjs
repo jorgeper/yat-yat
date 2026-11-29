@@ -12,7 +12,7 @@ import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -20,7 +20,9 @@ const CACHE_DIR = process.env.YATYAT_MODEL_CACHE ?? join(homedir(), ".cache", "y
 const TINY_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin";
 const TINY_SHA256 = "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21";
 const TINY_PATH = join(CACHE_DIR, "ggml-tiny.bin");
-const CLI = join(root, "src-tauri", "target", "release", "yat-yat");
+const cargoDir = join(root, "src-tauri");
+const targetDir = resolve(cargoDir, process.env.CARGO_TARGET_DIR || "target");
+const CLI = join(targetDir, "release", process.platform === "win32" ? "yat-yat.exe" : "yat-yat");
 
 function fail(msg) {
   console.error(`FAIL: ${msg}`);
@@ -35,9 +37,12 @@ function sha256(path) {
 if (!existsSync(CLI)) {
   console.log("release binary missing; building (cargo build --release)…");
   execSync("cargo build --release --bin yat-yat", {
-    cwd: join(root, "src-tauri"),
+    cwd: cargoDir,
     stdio: "inherit",
-    env: { ...process.env, PATH: `${homedir()}/.cargo/bin:${process.env.PATH}` },
+    env: {
+      ...process.env,
+      PATH: [join(homedir(), ".cargo", "bin"), process.env.PATH].join(delimiter),
+    },
   });
 }
 

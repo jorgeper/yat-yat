@@ -7,11 +7,19 @@
 //! recording so it isn't globally swallowed when idle).
 
 use anyhow::{anyhow, Result};
-use handy_keys::{Hotkey, HotkeyId, HotkeyManager, HotkeyState, KeyboardListener};
+use handy_keys::{Hotkey, HotkeyId, HotkeyManager, HotkeyState};
+#[cfg(not(target_os = "windows"))]
+use handy_keys::KeyboardListener;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use tauri::{AppHandle, Emitter};
+#[cfg(not(target_os = "windows"))]
+use std::sync::Mutex;
+#[cfg(not(target_os = "windows"))]
+use std::thread::JoinHandle;
+use tauri::AppHandle;
+#[cfg(not(target_os = "windows"))]
+use tauri::Emitter;
 
 pub enum Command {
     SetMainBinding {
@@ -19,13 +27,20 @@ pub enum Command {
         reply: mpsc::Sender<Result<()>>,
     },
     SetCancelRegistered(bool),
+    #[cfg(target_os = "windows")]
+    SetCaptureMode {
+        capturing: bool,
+        reply: mpsc::Sender<Result<()>>,
+    },
     Shutdown,
 }
 
-#[derive(Clone)]
 pub struct HotkeyService {
     tx: mpsc::Sender<Command>,
+    #[cfg(not(target_os = "windows"))]
     capture_active: Arc<AtomicBool>,
+    #[cfg(not(target_os = "windows"))]
+    capture_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -48,16 +63,21 @@ impl HotkeyService {
     pub fn start(app: AppHandle, main_binding: String) -> Result<Self> {
         let (tx, rx) = mpsc::channel::<Command>();
         let (init_tx, init_rx) = mpsc::channel::<Result<()>>();
+        let capture_active = Arc::new(AtomicBool::new(false));
+        let manager_capture_active = Arc::clone(&capture_active);
         std::thread::Builder::new()
             .name("hotkey-manager".into())
-            .spawn(move || manager_thread(app, main_binding, rx, init_tx))
+            .spawn(move || manager_thread(app, main_binding, rx, init_tx, manager_capture_active))
             .expect("spawn hotkey thread");
         init_rx
             .recv()
             .map_err(|_| anyhow!("hotkey thread died during init"))??;
         Ok(Self {
             tx,
-            capture_active: Arc::new(AtomicBool::new(false)),
+            #[cfg(not(target_os = "windows"))]
+            capture_active,
+            #[cfg(not(target_os = "windows"))]
+            capture_thread: Mutex::new(None),
         })
     }
 
@@ -77,24 +97,31 @@ impl HotkeyService {
     /// Capture the next key combo for the settings recorder UI. Events are
     /// emitted to the frontend as "hotkey-capture-event"; capture stops when
     /// `stop_capture` is called or the window closes.
-    pub fn start_capture(&self, app: AppHandle) {
-        if self.capture_active.swap(true, Ordering::SeqCst) {
-            return; // already capturing
+    pub fn start_capture(&self, app: AppHandle) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = app;
+            self.set_capture_mode(true)
         }
+        #[cfg(not(target_os = "windows"))]
+        self.start_native_capture(app)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn start_native_capture(&self, app: AppHandle) -> Result<()> {
+        let mut thread = self.capture_thread.lock().unwrap();
+        if thread.is_some() {
+            return Ok(());
+        }
+        let listener = KeyboardListener::new()
+            .map_err(|error| anyhow!("Could not start the hotkey recorder: {error}"))?;
         let active = self.capture_active.clone();
-        std::thread::Builder::new()
+        active.store(true, Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
             .name("hotkey-capture".into())
             .spawn(move || {
-                let listener = match KeyboardListener::new() {
-                    Ok(l) => l,
-                    Err(e) => {
-                        log::error!("hotkey capture listener failed: {e}");
-                        active.store(false, Ordering::SeqCst);
-                        return;
-                    }
-                };
                 while active.load(Ordering::SeqCst) {
-                    while let Some(event) = listener.try_recv() {
+                    if let Some(event) = listener.try_recv() {
                         let hotkey_string = event
                             .as_hotkey()
                             .map(|h| h.to_handy_string())
@@ -106,20 +133,53 @@ impl HotkeyService {
                                 is_key_down: event.is_key_down,
                             },
                         );
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-            })
-            .expect("spawn capture thread");
+            });
+        match spawned {
+            Ok(handle) => {
+                *thread = Some(handle);
+                Ok(())
+            }
+            Err(error) => {
+                self.capture_active.store(false, Ordering::SeqCst);
+                Err(error.into())
+            }
+        }
     }
 
-    pub fn stop_capture(&self) {
-        self.capture_active.store(false, Ordering::SeqCst);
+    pub fn stop_capture(&self) -> Result<()> {
+        #[cfg(target_os = "windows")]
+        {
+            self.set_capture_mode(false)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.capture_active.store(false, Ordering::SeqCst);
+            let mut thread = self.capture_thread.lock().unwrap();
+            if let Some(handle) = thread.take() {
+                let _ = handle.join();
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    fn set_capture_mode(&self, capturing: bool) -> Result<()> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(Command::SetCaptureMode { capturing, reply })
+            .map_err(|_| anyhow!("hotkey thread gone"))?;
+        rx.recv().map_err(|_| anyhow!("hotkey thread gone"))?
     }
 }
 
 impl Drop for HotkeyService {
     fn drop(&mut self) {
+        #[cfg(not(target_os = "windows"))]
+        let _ = self.stop_capture();
         let _ = self.tx.send(Command::Shutdown);
     }
 }
@@ -129,7 +189,10 @@ fn manager_thread(
     main_binding: String,
     rx: mpsc::Receiver<Command>,
     init_tx: mpsc::Sender<Result<()>>,
+    capture_active: Arc<AtomicBool>,
 ) {
+    #[cfg(target_os = "windows")]
+    let mut main_binding = main_binding;
     let mut manager = match HotkeyManager::new_with_blocking() {
         Ok(m) => m,
         Err(e) => {
@@ -152,6 +215,9 @@ fn manager_thread(
 
     loop {
         while let Some(event) = manager.try_recv() {
+            if capture_active.load(Ordering::SeqCst) {
+                continue;
+            }
             let pressed = event.state == HotkeyState::Pressed;
             if Some(event.id) == main_id {
                 let state = app.state::<crate::state::AppState>();
@@ -169,6 +235,10 @@ fn manager_thread(
                 let result = register(&mut manager, &binding);
                 match result {
                     Ok(id) => {
+                        #[cfg(target_os = "windows")]
+                        {
+                            main_binding = binding;
+                        }
                         main_id = Some(id);
                         let _ = reply.send(Ok(()));
                     }
@@ -176,6 +246,25 @@ fn manager_thread(
                         let _ = reply.send(Err(e));
                     }
                 }
+            }
+            #[cfg(target_os = "windows")]
+            Ok(Command::SetCaptureMode { capturing, reply }) => {
+                let result = if capturing {
+                    if let Some(id) = main_id {
+                        manager.unregister(id).map_err(anyhow::Error::from).map(|()| {
+                            main_id = None;
+                        })
+                    } else {
+                        Ok(())
+                    }
+                } else if main_id.is_none() {
+                    register(&mut manager, &main_binding).map(|id| {
+                        main_id = Some(id);
+                    })
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(result);
             }
             Ok(Command::SetCancelRegistered(true)) => {
                 if cancel_id.is_none() {

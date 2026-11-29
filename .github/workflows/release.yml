@@ -82,8 +82,7 @@ jobs:
           path: test-results/
           if-no-files-found: ignore
 
-  # SPEC10: the cross-platform half of the suite proven on Windows itself
-  # (the full validate gate — Playwright e2e + I-suite — stays on macOS).
+  # Run the same validation suites on Windows, including native Whisper.
   test-windows:
     runs-on: windows-latest
     steps:
@@ -109,10 +108,8 @@ jobs:
         shell: pwsh
         run: '"CMAKE_GENERATOR=Ninja" >> $env:GITHUB_ENV'
       - run: npm ci
-      - run: cargo test
-        working-directory: src-tauri
-      - run: npx vitest run
-      - run: npm run build
+      - run: npx playwright install chromium
+      - run: npm run validate
 
   build-macos:
     runs-on: macos-latest

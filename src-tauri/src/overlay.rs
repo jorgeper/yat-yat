@@ -17,6 +17,8 @@ pub const OVERLAY_WIDTH: f64 = 360.0;
 pub const OVERLAY_HEIGHT: f64 = 70.0;
 pub const OVERLAY_COMPACT_WIDTH: f64 = 288.0;
 pub const OVERLAY_COMPACT_HEIGHT: f64 = 56.0;
+const OVERLAY_LARGE_WIDTH: f64 = 432.0;
+const OVERLAY_LARGE_HEIGHT: f64 = 84.0;
 /// States that carry a sentence or buttons (no-model, focus prompt) keep the
 /// original roomier box at either size setting.
 pub const OVERLAY_NOTICE_WIDTH: f64 = 320.0;
@@ -24,6 +26,8 @@ pub const OVERLAY_NOTICE_HEIGHT: f64 = 64.0;
 /// Taller pill for live transcription (SPEC3 FR-L3): text above the waveform.
 pub const OVERLAY_LIVE_WIDTH: f64 = 420.0;
 pub const OVERLAY_LIVE_HEIGHT: f64 = 110.0;
+const OVERLAY_LARGE_LIVE_WIDTH: f64 = 504.0;
+const OVERLAY_LARGE_LIVE_HEIGHT: f64 = 132.0;
 /// Wider pill for the focus-guard prompt (SPEC7 FR-G3): question + 2 buttons.
 pub const OVERLAY_FOCUS_WIDTH: f64 = 460.0;
 const BOTTOM_OFFSET: f64 = 24.0;
@@ -140,21 +144,62 @@ pub fn create(app: &AppHandle) -> anyhow::Result<()> {
     platform::create(app)
 }
 
-/// Position the pill bottom-center of the monitor containing the cursor
-/// (logical coordinates — physical positions convert with the wrong monitor's
-/// scale factor when moving across screens).
-fn position(app: &AppHandle, width: f64, height: f64) -> Option<tauri::LogicalPosition<f64>> {
-    let monitor = app
+fn overlay_monitor(app: &AppHandle) -> Option<tauri::Monitor> {
+    app
         .cursor_position()
         .ok()
         .and_then(|pos| app.monitor_from_point(pos.x, pos.y).ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten())?;
+        .or_else(|| app.primary_monitor().ok().flatten())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn position(monitor: &tauri::Monitor, width: f64, height: f64) -> tauri::LogicalPosition<f64> {
     let scale = monitor.scale_factor();
     let mpos = monitor.position().to_logical::<f64>(scale);
     let msize = monitor.size().to_logical::<f64>(scale);
     let x = mpos.x + (msize.width - width) / 2.0;
     let y = mpos.y + msize.height - height - BOTTOM_OFFSET;
-    Some(tauri::LogicalPosition { x, y })
+    tauri::LogicalPosition { x, y }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_overlay_geometry(
+    origin: tauri::PhysicalPosition<i32>,
+    work_size: tauri::PhysicalSize<u32>,
+    scale: f64,
+    width: f64,
+    height: f64,
+) -> (tauri::PhysicalPosition<i32>, tauri::PhysicalSize<u32>) {
+    let size = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
+    let margin = (BOTTOM_OFFSET * scale).round() as u32;
+    let x = origin.x + (work_size.width.saturating_sub(size.width) / 2) as i32;
+    let y = origin.y + work_size.height.saturating_sub(size.height + margin) as i32;
+    (tauri::PhysicalPosition::new(x, y), size)
+}
+
+fn place_overlay(app: &AppHandle, window: &tauri::WebviewWindow, width: f64, height: f64) {
+    let monitor = overlay_monitor(app);
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = monitor {
+        // The Windows work area excludes the taskbar. Use the destination
+        // monitor's DPI for both size and position, including negative origins.
+        let work_area = monitor.work_area();
+        let (position, size) = windows_overlay_geometry(
+            work_area.position,
+            work_area.size,
+            monitor.scale_factor(),
+            width,
+            height,
+        );
+        let _ = window.set_position(position);
+        let _ = window.set_size(size);
+        return;
+    }
+    let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    #[cfg(not(target_os = "windows"))]
+    if let Some(monitor) = monitor {
+        let _ = window.set_position(position(&monitor, width, height));
+    }
 }
 
 pub fn show_state(app: &AppHandle, state: &str) {
@@ -181,15 +226,31 @@ pub fn show_focus_prompt(app: &AppHandle, from_app: &str, to_app: &str) {
 }
 
 /// Window size for the non-live, non-prompt states: the recording box follows
-/// the `overlay_size` setting ("compact", anything else = regular); the
+/// the `overlay_size` setting (unknown values use regular); the
 /// no-model notice keeps the roomier box because it holds a button.
 pub fn box_size(state: &str, overlay_size: &str) -> (f64, f64) {
     if state == state::NO_MODEL {
         (OVERLAY_NOTICE_WIDTH, OVERLAY_NOTICE_HEIGHT)
-    } else if overlay_size == "compact" {
-        (OVERLAY_COMPACT_WIDTH, OVERLAY_COMPACT_HEIGHT)
     } else {
-        (OVERLAY_WIDTH, OVERLAY_HEIGHT)
+        match overlay_size {
+            "compact" => (OVERLAY_COMPACT_WIDTH, OVERLAY_COMPACT_HEIGHT),
+            "large" => (OVERLAY_LARGE_WIDTH, OVERLAY_LARGE_HEIGHT),
+            _ => (OVERLAY_WIDTH, OVERLAY_HEIGHT),
+        }
+    }
+}
+
+fn overlay_size_for(state: &str, live: bool, overlay_size: &str) -> (f64, f64) {
+    if live {
+        if overlay_size == "large" {
+            (OVERLAY_LARGE_LIVE_WIDTH, OVERLAY_LARGE_LIVE_HEIGHT)
+        } else {
+            (OVERLAY_LIVE_WIDTH, OVERLAY_LIVE_HEIGHT)
+        }
+    } else if state == state::FOCUS_CHANGED {
+        (OVERLAY_FOCUS_WIDTH, OVERLAY_NOTICE_HEIGHT)
+    } else {
+        box_size(state, overlay_size)
     }
 }
 
@@ -216,23 +277,13 @@ fn show_internal(
     if state == state::RECORDING {
         LAST_RECORDING_LIVE.store(live, Ordering::SeqCst);
     }
-    let (width, height) = if live {
-        (OVERLAY_LIVE_WIDTH, OVERLAY_LIVE_HEIGHT)
-    } else if state == state::FOCUS_CHANGED {
-        (OVERLAY_FOCUS_WIDTH, OVERLAY_NOTICE_HEIGHT)
-    } else {
-        let size = {
-            let app_state = app.state::<crate::state::AppState>();
-            let settings = app_state.settings.read().unwrap();
-            settings.overlay_size.clone()
-        };
-        box_size(state, &size)
+    let (width, height) = {
+        let app_state = app.state::<crate::state::AppState>();
+        let settings = app_state.settings.read().unwrap();
+        overlay_size_for(state, live, &settings.overlay_size)
     };
     if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }));
-        if let Some(pos) = position(app, width, height) {
-            let _ = window.set_position(tauri::Position::Logical(pos));
-        }
+        place_overlay(app, &window, width, height);
         let _ = window.show();
         OVERLAY_VISIBLE.store(true, Ordering::SeqCst);
         // Appearance travels with every show so the overlay never renders
@@ -336,6 +387,18 @@ pub fn emit_stream_text(app: &AppHandle, text: &str) {
 mod size_tests {
     use super::*;
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn r52_windows_overlay_fits_the_work_area_at_mixed_dpi() {
+        let origin = tauri::PhysicalPosition::new(-1920, 120);
+        let work_size = tauri::PhysicalSize::new(1920, 980);
+        let (position, size) =
+            windows_overlay_geometry(origin, work_size, 1.5, OVERLAY_WIDTH, OVERLAY_HEIGHT);
+        assert_eq!(size, tauri::PhysicalSize::new(540, 105));
+        assert_eq!(position, tauri::PhysicalPosition::new(-1230, 959));
+        assert_eq!(position.y + size.height as i32 + 36, 1100);
+    }
+
     // R50 (owner-requested 2026-11-20): the recording box follows the
     // overlay_size setting, unknown values read as regular, the no-model
     // notice keeps its roomier box, and legacy settings JSON loads regular.
@@ -344,6 +407,11 @@ mod size_tests {
         assert_eq!(box_size(state::RECORDING, "regular"), (360.0, 70.0));
         assert_eq!(box_size(state::RECORDING, "compact"), (288.0, 56.0));
         assert_eq!(box_size(state::TRANSCRIBING, "compact"), (288.0, 56.0));
+        assert_eq!(box_size(state::RECORDING, "large"), (432.0, 84.0));
+        assert_eq!(box_size(state::TRANSCRIBING, "large"), (432.0, 84.0));
+        assert_eq!(overlay_size_for(state::RECORDING, true, "large"), (504.0, 132.0));
+        assert_eq!(overlay_size_for(state::TRANSCRIBING, true, "large"), (504.0, 132.0));
+        assert_eq!(overlay_size_for(state::RECORDING, true, "regular"), (420.0, 110.0));
         assert_eq!(box_size(state::RECORDING, "nonsense"), (360.0, 70.0));
         assert_eq!(box_size(state::RECORDING, ""), (360.0, 70.0));
         // Regular is compact scaled by 1.25 each way.

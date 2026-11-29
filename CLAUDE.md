@@ -107,7 +107,7 @@ Full map with measured perf numbers: `docs/ARCHITECTURE.md`. The essentials:
   effect (SPEC16's cinema modes were removed 2026-11-20). Themes may add a
   `--nh-fx-ramp`; the engine expands it (`src/overlay/ramp.ts`, the one
   place color math lives) and effects index it with `rampAt`. The
-  recording box has two sizes (`overlay_size`: regular/compact).
+  recording box has three sizes (`overlay_size`: compact/regular/large).
 - **Onboarding** advances only on *verified system state* (polled), never on
   clicks; gate logic is the pure `firstUnmetStep`. macOS re-keys the
   Accessibility grant on every ad-hoc-signed rebuild — `install:app` resets

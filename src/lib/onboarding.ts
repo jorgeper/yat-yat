@@ -9,6 +9,7 @@ export type StepId =
   | "accessibility"
   | "menubar"
   | "model"
+  | "hotkey"
   | "try";
 
 export interface GateSnapshot {
@@ -20,6 +21,7 @@ export interface GateSnapshot {
   trayVisible: boolean;
   /** A model is downloaded AND active. */
   modelReady: boolean;
+  hotkeyConfirmed?: boolean;
   platform: string; // "macos" | "windows" | ...
 }
 
@@ -28,6 +30,7 @@ export const SKIPPABLE: readonly StepId[] = ["accessibility", "menubar"];
 
 /** Ordered steps for a platform; permission steps that don't apply are omitted. */
 export function stepsFor(platform: string): StepId[] {
+  if (platform === "windows") return ["welcome", "microphone", "model", "hotkey", "try"];
   return platform === "macos"
     ? ["welcome", "microphone", "accessibility", "menubar", "model", "try"]
     : ["welcome", "microphone", "model", "try"];
@@ -52,6 +55,8 @@ function gateMet(step: StepId, snap: GateSnapshot, skips: readonly string[]): bo
       return snap.trayVisible || skipped("menubar");
     case "model":
       return snap.modelReady;
+    case "hotkey":
+      return snap.hotkeyConfirmed === true;
     case "try":
       return false; // always shown last; Finish is the only exit
   }

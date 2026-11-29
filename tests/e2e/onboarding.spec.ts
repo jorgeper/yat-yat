@@ -4,6 +4,42 @@
 
 import { expect, test } from "@playwright/test";
 
+test("E26: Windows setup shows and saves the shortcut, then fits the readiness rows", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 520, height: 380 });
+  await page.goto("/?platform=windows&onboarding=1&grant=microphone,capture");
+  const wizard = page.getByTestId("onboarding");
+  await expect(wizard).toHaveAttribute("data-step", "model");
+  await page.getByTestId("pick-quickstart").click();
+  await expect(wizard).toHaveAttribute("data-step", "hotkey");
+  await expect(page.getByText("Settings → Hotkey", { exact: false })).toBeVisible();
+
+  const shortcut = page.getByTestId("hotkey-chip");
+  const next = page.getByTestId("onboarding-next");
+  await expect(shortcut).toHaveText("Right Ctrl");
+  await expect(next).toBeEnabled();
+  await shortcut.click();
+  await expect(next).toBeDisabled();
+  await page.keyboard.press("ControlLeft+Space");
+  await expect(shortcut).toHaveText("Left Ctrl + Space");
+  await expect(next).toBeEnabled();
+  await next.click();
+  await expect(wizard).toHaveAttribute("data-step", "try");
+  await expect(page.getByText("Left Ctrl + Space", { exact: true })).toBeVisible();
+  for (const row of ["microphone", "hotkey", "model"]) {
+    await expect(page.getByTestId(`ready-${row}`).getByText("Ready")).toBeVisible();
+  }
+  const readiness = page.getByTestId("readiness");
+  expect(await readiness.evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem("mock-settings") ?? "{}"));
+  expect(saved).toMatchObject({ hotkey: "ctrl_left+space", onboarding_hotkey_confirmed: true });
+  await page.getByTestId("wizard-back").click();
+  await expect(wizard).toHaveAttribute("data-step", "hotkey");
+  await expect(shortcut).toHaveText("Left Ctrl + Space");
+});
+
 test("E9a: microphone gate — locked until the permission is really granted", async ({
   page,
 }) => {

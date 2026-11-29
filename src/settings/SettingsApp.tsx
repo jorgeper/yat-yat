@@ -202,7 +202,12 @@ export default function SettingsApp() {
   const rerunSetup = useCallback(async () => {
     setWizardFromTop(true);
     const current = await api.getSettings();
-    await save({ ...current, onboarding_complete: false, onboarding_skips: [] });
+    await save({
+      ...current,
+      onboarding_complete: false,
+      onboarding_skips: [],
+      onboarding_hotkey_confirmed: false,
+    });
   }, [save]);
 
   if (!settings) return null;
@@ -211,6 +216,7 @@ export default function SettingsApp() {
     return (
       <Onboarding
         settings={settings}
+        save={save}
         models={models}
         refreshModels={refreshModels}
         startAtWelcome={wizardFromTop}
@@ -246,7 +252,7 @@ export default function SettingsApp() {
             data-testid={`nav-${s.id}`}
             onClick={() => setSection(s.id)}
           >
-            <span aria-hidden>{s.icon}</span>
+            <span aria-hidden>{s.id === "hotkey" && appPlatform !== "macos" ? "⌨" : s.icon}</span>
             {s.label}
           </button>
         ))}
@@ -272,6 +278,7 @@ export default function SettingsApp() {
         )}
         {section === "general" && (
           <GeneralSection
+            platform={appPlatform}
             settings={settings}
             save={save}
             history={history}
@@ -281,7 +288,12 @@ export default function SettingsApp() {
         )}
         {section === "appearance" && <AppearanceSection settings={settings} save={save} />}
         {section === "hotkey" && (
-          <HotkeySection settings={settings} save={save} startSetup={startSetup} />
+          <HotkeySection
+            settings={settings}
+            platform={appPlatform}
+            save={save}
+            startSetup={appPlatform === "macos" ? startSetup : undefined}
+          />
         )}
         {section === "models" && (
           <ModelsSection

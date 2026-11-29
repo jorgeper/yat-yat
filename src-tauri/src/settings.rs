@@ -72,7 +72,7 @@ pub struct Settings {
     pub overlay_effect: String,
     /// Overlay theme id — built-in id or `user:<file>` (SPEC6).
     pub overlay_theme: String,
-    /// Recording-box size: "regular" or "compact"; anything else reads as
+    /// Recording-box size: "compact", "regular", or "large"; anything else reads as
     /// regular (owner-requested 2026-11-20).
     pub overlay_size: String,
     /// Ask before pasting when focus moved to a different app mid-dictation
@@ -96,6 +96,8 @@ pub struct Settings {
     /// Skippable onboarding gates the user explicitly skipped (SPEC2 §3);
     /// they count as met when resuming the wizard.
     pub onboarding_skips: Vec<String>,
+    /// Whether the Windows setup shortcut has been explicitly accepted.
+    pub onboarding_hotkey_confirmed: bool,
     /// The app version that last ran (SPEC15 FR-L4). Server-owned: written by
     /// Rust at every launch after the recovery decision reads the previous
     /// value; empty on legacy JSON, which honestly reads as "version changed"
@@ -130,6 +132,7 @@ impl Default for Settings {
             active_model: None,
             onboarding_complete: false,
             onboarding_skips: Vec::new(),
+            onboarding_hotkey_confirmed: false,
             last_run_version: String::new(),
         }
     }

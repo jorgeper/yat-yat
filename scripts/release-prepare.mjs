@@ -37,7 +37,7 @@ export function setCargoVersion(content, version) {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const env = {
   ...process.env,
-  PATH: `${path.join(homedir(), ".cargo", "bin")}:${process.env.PATH ?? ""}`,
+  PATH: [path.join(homedir(), ".cargo", "bin"), process.env.PATH].join(path.delimiter),
 };
 
 const VERSION_FILES = ["package.json", "src-tauri/tauri.conf.json", "src-tauri/Cargo.toml"];
@@ -81,7 +81,12 @@ function main() {
   writeFileSync(path.join(root, VERSION_FILES[2]), setCargoVersion(contents[2], version));
 
   console.log(`release:prepare: version → ${version}; refreshing lockfiles…`);
-  run("npm", ["install", "--package-lock-only"]);
+  const npmArgs = ["install", "--package-lock-only"];
+  if (process.env.npm_execpath) {
+    run(process.execPath, [process.env.npm_execpath, ...npmArgs]);
+  } else {
+    run("npm", npmArgs, { shell: process.platform === "win32" });
+  }
   run("cargo", ["metadata", "--format-version", "1"], {
     cwd: path.join(root, "src-tauri"),
     stdio: ["ignore", "ignore", "inherit"],
