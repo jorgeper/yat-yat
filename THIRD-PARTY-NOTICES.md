@@ -106,7 +106,7 @@ ggml conversions). See docs/license.md.
 | colorchoice | 1.0.5 | MIT OR Apache-2.0 |
 | combine | 4.6.7 | MIT |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT |
-| cookie | 0.18.1 | MIT OR Apache-2.0 |
+| cookie | 0.18.3 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 |
 | core-foundation | 0.9.4 | MIT OR Apache-2.0 |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
@@ -192,7 +192,7 @@ ggml conversions). See docs/license.md.
 | foreign-types-macros | 0.2.3 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.1.1 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | fs_extra | 1.3.0 | MIT |
 | funty | 2.0.0 | MIT |
 | futures-channel | 0.3.32 | MIT OR Apache-2.0 |
@@ -566,7 +566,7 @@ ggml conversions). See docs/license.md.
 | untrusted | 0.9.0 | ISC |
 | ureq | 3.3.0 | MIT OR Apache-2.0 |
 | ureq-proto | 0.6.0 | MIT OR Apache-2.0 |
-| url | 2.5.8 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | urlpattern | 0.3.0 | MIT |
 | utf8_iter | 1.0.4 | Apache-2.0 OR MIT |
 | utf8-zero | 0.8.1 | MIT OR Apache-2.0 |
