@@ -1,23 +1,16 @@
 # Yat Yat security posture
 
-Audited 2026-07-11 against the app's core promise: **everything runs locally;
-nothing leaves this machine.** Method: source inventory of every egress path,
-live socket observation of the running app, full dependency-tree review for
-network-capable code (Rust and npm), `cargo audit` + `npm audit`, and abuse
-testing of the one user-content injection point (theme CSS).
+Audio capture and Parakeet and Whisper inference run on the device. History is
+off on new installs. Enabling history retains the last 20 transcripts and
+the latest recording in the app data directory.
 
-## The network surface, exhaustively
+## Runtime network access
 
-Runtime network code exists in exactly two modules, both intentional:
-
-| Path | What | Guardrails |
-| --- | --- | --- |
-| `src-tauri/src/downloader.rs` | User-initiated model downloads | HTTPS-only URLs from the embedded catalog (`models.json`, R7-validated); the download command accepts registry ids only — arbitrary URLs are impossible; SHA-256 pinned per artifact and verified before install |
-| `src-tauri/src/enhance.rs` | Optional transcript enhancement | OFF by default; endpoint hard-restricted to `localhost`/`127.0.0.1`/`[::1]`, validated at settings-write time AND re-validated before any I/O (R8 + enhance tests) |
-
-Everything else — audio, transcription, cleanup, history, settings, hotkeys,
-paste — has no network code at all. Empirical check: the running app holds
-**zero open sockets** (`lsof -i` over repeated samples, idle and active).
+| Action | Destination and data |
+| --- | --- |
+| Download a model | The catalog model host receives a file request and the client IP. Each artifact is SHA-256 verified before installation. Parakeet files have individual streaming size limits. |
+| Enable local enhancement | The configured loopback service receives the text and prompt. The app checks the endpoint and disables redirects. Enhancement defaults off. |
+| Check for updates | The updater requests the release manifest from GitHub. Choosing to install downloads the platform artifact and verifies its signature with the embedded public key. No dictation content is included in these requests. |
 
 The webview is bundled-assets-only, ships no `fetch`/XHR/WebSocket callers,
 and is now locked down with a strict CSP (`default-src 'self'`; connect-src
@@ -25,26 +18,11 @@ limited to Tauri's IPC; no frames, objects, or form posts) as defense in
 depth — if a bug or compromised dependency ever tried to phone home from the
 UI, the platform would block it.
 
-## Dependency review (662 Rust crates, 5 runtime npm packages)
+## Dependency review
 
-- The only crate with runtime-reachable network capability is `reqwest`,
-  used solely by the two modules above (`cargo tree -i` verified).
-- `transcribe-rs` contains optional network clients (whisperfile/OpenAI) —
-  **feature-gated off**; we compile `onnx, whisper-cpp, whisper-metal` only.
-  Pinned to `=0.3.11` so a patch release can't change feature defaults.
-- **No updater, telemetry, analytics, or crash-reporting crates** anywhere in
-  the lockfile (name-scan of all 662 packages). `tauri-plugin-updater` is
-  deliberately absent.
-- Tauri's own reqwest usage is compiled only for `dev + mobile` — verified
-  absent from the desktop build graph.
-- npm runtime bundle (`react`, `react-dom`, `@tauri-apps/api`, two plugin
-  API shims): zero network APIs; `npm audit`: **0 vulnerabilities** (dev
-  tree included, after the vitest 4 upgrade).
-- `cargo audit`: **0 vulnerabilities**; warn-only "unmaintained" notices are
-  Linux-only (gtk3 family) or compile-time (proc-macro-error) — not in the
-  macOS runtime path.
-- Git dependency (`tauri-nspanel`) pinned to an exact revision, not a
-  movable branch.
+Release CI runs npm and Cargo advisory checks. The desktop app includes
+the Tauri updater and process plugins. Settings can use them to install an
+update and restart. The recording overlay has a separate capability set.
 
 ### Build-time (not runtime) network
 
@@ -97,7 +75,7 @@ advisories for the app's dependencies.
 ## Verifying it yourself
 
 ```bash
-# The app should hold zero sockets, ever (except during a model download):
+# The app should hold zero sockets, while idle (exercise downloads, updates, and local enhancement separately):
 lsof -i -P -a -p "$(pgrep -x yat-yat)"
 
 # Watch live while dictating:

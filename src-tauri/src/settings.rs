@@ -113,7 +113,7 @@ impl Default for Settings {
             output_method: OutputMethod::Paste,
             input_device: None,
             launch_at_login: false,
-            keep_history: true,
+            keep_history: false,
             collapse_repeats: true,
             // Default OFF since 0.1.0-alpha.10 (owner decision; supersedes
             // SPEC3 FR-L1's default-on — divergence noted in ARCHITECTURE.md).

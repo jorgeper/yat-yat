@@ -27,7 +27,7 @@ use crate::stt::Word;
 /// 16 kHz mono throughout (audio.rs::TARGET_RATE).
 const RATE: usize = 16_000;
 /// Energy frame: 20 ms.
-const FRAME: usize = RATE / 50;
+pub(crate) const FRAME: usize = RATE / 50;
 
 /// Never cut a chunk shorter than this — short chunks starve the engine of
 /// context and cost accuracy for no latency win.
@@ -56,11 +56,18 @@ const SILENCE_RATIO: f32 = 0.15;
 /// just because the stretch is quiet overall, and vice versa.
 const SILENCE_FLOOR: f32 = 0.002;
 
-fn frame_rms(samples: &[f32]) -> Vec<f32> {
+pub(crate) fn frame_rms(samples: &[f32]) -> Vec<f32> {
     samples
         .chunks_exact(FRAME)
         .map(|f| (f.iter().map(|s| s * s).sum::<f32>() / FRAME as f32).sqrt())
         .collect()
+}
+
+fn silence_threshold(rms: &[f32]) -> f32 {
+    let mut sorted = rms.to_vec();
+    let index = sorted.len() * 95 / 100;
+    let loud = *sorted.select_nth_unstable_by(index, f32::total_cmp).1;
+    (loud * SILENCE_RATIO).max(SILENCE_FLOOR)
 }
 
 fn frames(ms: usize) -> usize {
@@ -77,20 +84,20 @@ fn frames(ms: usize) -> usize {
 /// pause is the likeliest sentence boundary: a cut at a mere comma pause
 /// makes the engine punctuate the chunk's last words as a sentence end.
 pub fn find_cut(pending: &[f32]) -> Option<usize> {
+    cut_from_levels(&frame_rms(pending), pending.len())
+}
+
+fn cut_from_levels(rms: &[f32], sample_count: usize) -> Option<usize> {
     let min_chunk = (MIN_CHUNK_SECS * RATE as f32) as usize;
-    if pending.len() < min_chunk {
+    if sample_count < min_chunk {
         return None;
     }
-    let rms = frame_rms(pending);
     if rms.is_empty() {
         return None;
     }
-    let mut sorted = rms.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let loud = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
-    let threshold = (loud * SILENCE_RATIO).max(SILENCE_FLOOR);
+    let threshold = silence_threshold(rms);
 
-    let pending_secs = pending.len() as f32 / RATE as f32;
+    let pending_secs = sample_count as f32 / RATE as f32;
     let need = if pending_secs >= RELAXED_AFTER_SECS {
         frames(RELAXED_PAUSE_MS)
     } else {
@@ -170,20 +177,21 @@ const BLIP_FRAMES: usize = 3;
 /// With live previews off, a pause this long triggers a reading of the
 /// uncommitted audio, in case the user is about to stop.
 pub const SPECULATE_PAUSE_MS: usize = 300;
+pub(crate) const PAUSE_SAMPLES: usize = SPECULATE_PAUSE_MS * RATE / 1000;
 
 /// Whether `window` holds no speech from sample `from` on. `window` is the
 /// audio from [`context_start`] of the last cut — it sets what "loud" means,
 /// by the same rule as [`find_cut`]. A few loud frames are let through
 /// ([`BLIP_FRAMES`]).
 pub fn quiet_from(window: &[f32], from: usize) -> bool {
-    let rms = frame_rms(window);
+    quiet_levels(&frame_rms(window), from)
+}
+
+pub(crate) fn quiet_levels(rms: &[f32], from: usize) -> bool {
     if rms.is_empty() {
         return false;
     }
-    let mut sorted = rms.clone();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let loud = sorted[(sorted.len() * 95 / 100).min(sorted.len() - 1)];
-    let threshold = (loud * SILENCE_RATIO).max(SILENCE_FLOOR);
+    let threshold = silence_threshold(rms);
     let first = (from / FRAME).min(rms.len());
     rms[first..].iter().filter(|&&r| r >= threshold).count() <= BLIP_FRAMES
 }
@@ -203,7 +211,7 @@ pub fn reading_covers(samples: &[f32], committed: usize, reading: &TailReading) 
 /// Whether the audio so far ends in a pause long enough to be worth a
 /// speculative reading ([`SPECULATE_PAUSE_MS`]).
 pub fn ends_in_pause(window: &[f32]) -> bool {
-    let pause = SPECULATE_PAUSE_MS * RATE / 1000;
+    let pause = PAUSE_SAMPLES;
     window.len() > pause && quiet_from(window, window.len() - pause)
 }
 
@@ -287,10 +295,18 @@ pub struct Chunk {
 /// `lead` is how much of its start is that context (already transcribed).
 /// A cut is only taken when [`CONTEXT_AFTER_SECS`] of audio exists past it.
 pub fn next_chunk(buf: &[f32], lead: usize) -> Option<Chunk> {
-    let after = (CONTEXT_AFTER_SECS * RATE as f32) as usize;
     let pending = buf.get(lead..)?;
+    let after = (CONTEXT_AFTER_SECS * RATE as f32) as usize;
     let searchable = pending.len().checked_sub(after)?;
     let cut = find_cut(&pending[..searchable])?;
+    Some(Chunk { keep_from: lead, keep_to: lead + cut, end: lead + cut + after })
+}
+
+pub(crate) fn next_chunk_levels(levels: &[f32], sample_count: usize, lead: usize) -> Option<Chunk> {
+    let after = (CONTEXT_AFTER_SECS * RATE as f32) as usize;
+    let searchable = sample_count.checked_sub(lead)?.checked_sub(after)?;
+    let first = lead / FRAME;
+    let cut = cut_from_levels(levels.get(first..first + searchable / FRAME)?, searchable)?;
     Some(Chunk {
         keep_from: lead,
         keep_to: lead + cut,
@@ -803,6 +819,29 @@ mod tests {
         assert!(chunk.end <= later.len());
         // A lead past the buffer is None, not a panic.
         assert_eq!(next_chunk(&later, later.len() + 1), None);
+    }
+
+    #[test]
+    fn incremental_levels_match_raw_decisions_at_partial_frames_and_after_cuts() {
+        let audio = cat(&[speech(7.0), silence(0.7), speech(8.0), silence(0.9), speech(5.0)]);
+        let mut committed = 0;
+        let mut start = 0;
+        let mut levels = Vec::new();
+        for seen in (1..audio.len()).step_by(3811) {
+            let window = &audio[start..seen];
+            levels.extend(frame_rms(&window[levels.len() * FRAME..]));
+            let lead = committed - start;
+            let next = next_chunk_levels(&levels, window.len(), lead);
+            assert_eq!(next, next_chunk(window, lead));
+            assert_eq!(window.len() > PAUSE_SAMPLES &&
+                quiet_levels(&levels, window.len().saturating_sub(PAUSE_SAMPLES)), ends_in_pause(window));
+            if let Some(chunk) = next {
+                committed = start + chunk.keep_to;
+                start = context_start(committed);
+                levels.clear();
+            }
+        }
+        assert!(committed > 0);
     }
 
     #[test]

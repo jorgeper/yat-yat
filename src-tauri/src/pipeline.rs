@@ -24,6 +24,7 @@ enum Msg {
     Toggle,
     Cancel,
     Retry,
+    ClearHistory(mpsc::Sender<Result<(), String>>),
     /// The dictation ended by itself: the length cap (`trim_to` None), or a
     /// long silence — then `trim_to` is where the recording's sound ends.
     AutoStop { generation: u64, trim_to: Option<usize> },
@@ -80,6 +81,12 @@ impl Pipeline {
 
     pub fn cancel(&self) {
         let _ = self.tx.send(Msg::Cancel);
+    }
+
+    pub fn clear_history(&self) -> Result<(), String> {
+        let (reply, result) = mpsc::channel();
+        self.tx.send(Msg::ClearHistory(reply)).map_err(|e| e.to_string())?;
+        result.recv().map_err(|e| e.to_string())?
     }
 
     pub fn retry(&self) {
@@ -198,6 +205,9 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Msg>, tx: mpsc::Sender<Msg>) {
                 }
                 Stage::Idle => {}
             },
+            Msg::ClearHistory(reply) => {
+                let _ = reply.send(crate::commands::erase_history(&app));
+            }
             Msg::Retry => {
                 if stage == Stage::Idle {
                     retry_last(&app);
@@ -449,6 +459,8 @@ fn chunk_loop(
     // Live mode: when the next preview of the uncommitted audio is due, and
     // how much audio the last one covered (no new audio, no new preview).
     let mut preview_due = Instant::now();
+    let mut level_start = 0;
+    let mut levels = Vec::new();
     let mut previewed_to = 0usize;
     let mut filter = crate::chunking::PreviewFilter::default();
     let poll = if live { crate::live::PREVIEW_POLL } else { CHUNK_POLL };
@@ -467,33 +479,43 @@ fn chunk_loop(
         // The engine also gets the audio just before the last cut and just
         // after the new one, so chunk edges are punctuated in context.
         let start = crate::chunking::context_start(committed);
-        let Some(buf) = state.recorder.snapshot_from_16k(start) else {
+        if level_start != start {
+            levels.clear();
+            level_start = start;
+        }
+        let measured = levels.len() * crate::chunking::FRAME;
+        let Some(fresh) = state.recorder.snapshot_from_16k(start + measured) else {
             return; // recording ended
         };
-        let Some(chunk) = crate::chunking::next_chunk(&buf, committed - start) else {
+        let window_len = measured + fresh.len();
+        levels.extend(crate::chunking::frame_rms(&fresh));
+        let Some(chunk) = crate::chunking::next_chunk_levels(&levels, window_len, committed - start) else {
             // Nothing to commit yet. In live mode, show a tentative reading
             // of the audio since the last cut: a pass over that window only,
             // so its cost follows the length of the current phrase, not of
             // the whole recording.
-            let end = start + buf.len();
+            let end = start + window_len;
             // With live previews off, read the uncommitted audio once per
             // pause instead: if the user stops without saying more, the
             // stop path already has its tail (chunking::reading_covers).
             let due = if live {
                 Instant::now() >= preview_due && end > previewed_to
             } else {
-                crate::chunking::ends_in_pause(&buf)
+                window_len > crate::chunking::PAUSE_SAMPLES
+                    && crate::chunking::quiet_levels(&levels, window_len - crate::chunking::PAUSE_SAMPLES)
                     && !progress.lock().unwrap().reading.as_ref().is_some_and(|r| {
                         r.committed == committed
-                            && crate::chunking::quiet_from(&buf, r.end.saturating_sub(start))
+                            && crate::chunking::quiet_levels(&levels, r.end.saturating_sub(start))
                     })
             };
             if due
-                && buf.len() >= crate::chunking::PREVIEW_MIN_SAMPLES
+                && window_len >= crate::chunking::PREVIEW_MIN_SAMPLES
                 && !stop.load(Ordering::SeqCst)
             {
                 let t0 = Instant::now();
-                match state.transcribe_words(&app, &buf) {
+                let Some(buf) = state.recorder.snapshot_from_16k(start) else { return };
+                let Some(window) = buf.get(..window_len) else { return };
+                match state.transcribe_words(&app, window) {
                     Ok(words) => {
                         let words = crate::chunking::to_absolute(words, start);
                         // Kept even if a stop arrived during the pass: the
@@ -540,7 +562,9 @@ fn chunk_loop(
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        match state.transcribe_words(&app, &buf[..chunk.end]) {
+        let Some(buf) = state.recorder.snapshot_from_16k(start) else { return };
+        let Some(window) = buf.get(..chunk.end) else { return };
+        match state.transcribe_words(&app, window) {
             Ok(words) => {
                 let mut progress = progress.lock().unwrap();
                 crate::chunking::stitch(
@@ -629,9 +653,11 @@ fn finish_recording(
     // immediately; Retry joins the handle before reading — never a partial
     // file. 16-bit PCM halves the file; read_wav_16k_mono handles Int.
     let keep_history = state.settings.read().unwrap().keep_history;
+    let samples = std::sync::Arc::new(samples);
     if keep_history {
+        state.await_wav_write();
         let path = crate::history::last_audio_path(&state.data_dir);
-        let wav_samples = samples.clone();
+        let wav_samples = std::sync::Arc::clone(&samples);
         if let Ok(handle) = std::thread::Builder::new()
             .name("retain-wav".into())
             .spawn(move || {
@@ -988,7 +1014,7 @@ fn retry_last(app: &AppHandle) {
     // background thread since SPEC14 FR-D3 — join it first.
     state.await_wav_write();
     let path = crate::history::last_audio_path(&state.data_dir);
-    if !path.exists() {
+    if !state.settings.read().unwrap().keep_history || !path.exists() {
         notify(app, "Nothing to retry", "No previous recording is available.");
         return;
     }
@@ -999,15 +1025,10 @@ fn retry_last(app: &AppHandle) {
     })();
     match result {
         Ok(text) if !text.is_empty() => {
-            {
+            let settings = state.settings.read().unwrap();
+            if settings.keep_history {
                 let mut history = state.history.lock().unwrap();
-                let model_id = state
-                    .settings
-                    .read()
-                    .unwrap()
-                    .active_model
-                    .clone()
-                    .unwrap_or_default();
+                let model_id = settings.active_model.clone().unwrap_or_default();
                 history.replace_latest(HistoryEntry {
                     text: text.clone(),
                     timestamp: chrono::Utc::now(),
@@ -1015,6 +1036,7 @@ fn retry_last(app: &AppHandle) {
                 });
                 let _ = history.save(&state.history_path());
             }
+            drop(settings);
             *state.last_transcription.lock().unwrap() = Some(text.clone());
             let _ = crate::paste::copy_to_clipboard(&text);
             let _ = app.emit("history-changed", ());

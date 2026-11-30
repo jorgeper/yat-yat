@@ -5,9 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Yat Yat is a fully-local voice-dictation app for macOS (Tauri 2: Rust host +
 React/TS frontend) — a menu-bar icon for dictation plus a regular Dock
 presence (Dock click opens Settings). Hotkey → record → local STT → deterministic
-cleanup → paste at cursor. **Nothing may ever touch the network** except
-user-initiated model downloads and the localhost-only enhancement endpoint —
-that guarantee is the product; treat any new network access as a bug.
+cleanup → paste at cursor. Runtime network access is limited to user-initiated model downloads,
+user-initiated update checks and installs, and optional loopback enhancement.
 
 ## How this repo is developed (the owner's workflow)
 

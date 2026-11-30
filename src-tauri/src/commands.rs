@@ -185,12 +185,20 @@ pub fn get_history(state: State<AppState>) -> Vec<crate::history::HistoryEntry> 
 }
 
 #[tauri::command]
-pub fn clear_history(app: AppHandle, state: State<AppState>) -> CmdResult<()> {
+pub async fn clear_history(state: State<'_, AppState>) -> CmdResult<()> {
+    let pipeline = state.pipeline.clone();
+    tauri::async_runtime::spawn_blocking(move || pipeline.clear_history()).await.map_err(err)?
+}
+
+pub(crate) fn erase_history(app: &AppHandle) -> CmdResult<()> {
+    use tauri::Manager;
+    let state = app.state::<AppState>();
     {
         let mut history = state.history.lock().unwrap();
         history.clear();
         history.save(&state.history_path()).map_err(err)?;
     }
+    *state.last_transcription.lock().unwrap() = None;
     // Join any in-flight retained-WAV write first (SPEC14 FR-D3) — deleting
     // under a concurrent writer would leave the file resurrected.
     state.await_wav_write();

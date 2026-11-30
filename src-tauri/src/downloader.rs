@@ -112,6 +112,7 @@ async fn fetch_into_partial(
     partial: &Path,
     entry: &ModelEntry,
     before: u64,
+    file_limit: Option<u64>,
     total: Option<u64>,
     sink: &dyn EventSink,
     cancel: &AtomicBool,
@@ -157,6 +158,11 @@ async fn fetch_into_partial(
         }
         let chunk = chunk.context("reading download stream")?;
         use std::io::Write;
+        if file_limit.is_some_and(|limit| chunk.len() as u64 > limit.saturating_sub(downloaded)) {
+            drop(file);
+            std::fs::remove_file(partial)?;
+            bail!("download exceeded the catalog file size");
+        }
         file.write_all(&chunk)?;
         downloaded += chunk.len() as u64;
         if last_emit.elapsed().as_millis() >= 100 {
@@ -219,7 +225,7 @@ pub async fn download_model(
 
     let partial = partial_path(entry, data_dir);
     let Some(downloaded) =
-        fetch_into_partial(&client, &entry.url, &partial, entry, 0, None, sink, &cancel).await?
+        fetch_into_partial(&client, &entry.url, &partial, entry, 0, None, None, sink, &cancel).await?
     else {
         return Ok(()); // cancelled
     };
@@ -290,6 +296,7 @@ async fn download_files(
                 &partial,
                 entry,
                 before,
+                Some(file.size_bytes),
                 Some(entry.size_bytes),
                 sink,
                 cancel,
@@ -597,6 +604,24 @@ mod tests {
             .unwrap();
         assert!(entry.is_downloaded(dir.path()));
         assert_eq!(*log.lock().unwrap(), ["decoder.onnx -"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn oversized_resumed_file_is_removed_before_install() {
+        let files = sample_files();
+        let mut served = files.clone();
+        served[0].1.push(0);
+        let (base, _) = serve(served);
+        let entry = files_entry(&base, &files);
+        let dir = tempfile::tempdir().unwrap();
+        let partial = file_partial_path(&entry, dir.path(), &entry.files[0]);
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        std::fs::write(&partial, &files[0].1[..1024]).unwrap();
+        let error = download_model(&entry, dir.path(), &NullSink, Arc::new(AtomicBool::new(false)))
+            .await.unwrap_err();
+        assert!(error.to_string().contains("exceeded"));
+        assert!(!partial.exists());
+        assert!(!entry.is_downloaded(dir.path()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -71,19 +71,51 @@ impl Paster {
         // own webview (the onboarding try-box), whose ⌘V sits queued on the
         // main thread until deliver returns — a blocking restore ran first
         // and handed it the OLD clipboard.
-        let saved = clipboard.get_text().ok();
+        let saved = SavedClipboard::capture(&mut clipboard);
         clipboard.set_text(text).context("writing clipboard")?;
         std::thread::sleep(Duration::from_millis(PRE_PASTE_DELAY_MS));
 
         let enigo = self.enigo.as_mut().unwrap();
-        send_paste_keystroke(enigo)?;
-
-        if let Some(saved) = saved {
-            restore_clipboard_later(text.to_string(), saved, RESTORE_DELAY_MS);
-        }
+        let result = send_paste_keystroke(enigo);
+        restore_clipboard_later(text.to_string(), saved, RESTORE_DELAY_MS);
+        result?;
         Ok(true)
     }
 
+}
+
+enum SavedClipboard {
+    Text(String),
+    Files(Vec<std::path::PathBuf>),
+    Html(String, Option<String>),
+    Image(arboard::ImageData<'static>),
+    Empty,
+}
+
+impl SavedClipboard {
+    fn capture(clipboard: &mut arboard::Clipboard) -> Self {
+        if let Some(files) = clipboard.get().file_list().ok().filter(|files| !files.is_empty()) {
+            SavedClipboard::Files(files)
+        } else if let Ok(html) = clipboard.get().html() {
+            SavedClipboard::Html(html, clipboard.get_text().ok())
+        } else if let Ok(text) = clipboard.get_text() {
+            SavedClipboard::Text(text)
+        } else if let Ok(image) = clipboard.get_image() {
+            SavedClipboard::Image(image)
+        } else {
+            SavedClipboard::Empty
+        }
+    }
+
+    fn restore(self, clipboard: &mut arboard::Clipboard) -> Result<(), arboard::Error> {
+        match self {
+            Self::Files(files) => clipboard.set().file_list(&files),
+            Self::Html(html, text) => clipboard.set_html(html, text),
+            Self::Text(text) => clipboard.set_text(text),
+            Self::Image(image) => clipboard.set_image(image),
+            Self::Empty => clipboard.clear(),
+        }
+    }
 }
 
 /// Restore `saved` to the clipboard after `delay_ms`, WITHOUT blocking the
@@ -91,14 +123,14 @@ impl Paster {
 /// clipboard still holds `pasted` — if anything else wrote the clipboard in
 /// the meantime (the user copied something, a newer dictation delivered),
 /// it is left alone.
-pub fn restore_clipboard_later(pasted: String, saved: String, delay_ms: u64) {
+fn restore_clipboard_later(pasted: String, saved: SavedClipboard, delay_ms: u64) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(delay_ms));
         let Ok(mut clipboard) = arboard::Clipboard::new() else {
             return;
         };
         if clipboard.get_text().ok().as_deref() == Some(pasted.as_str()) {
-            let _ = clipboard.set_text(saved);
+            let _ = saved.restore(&mut clipboard);
         }
     });
 }
@@ -141,12 +173,12 @@ mod restore_tests {
     #[test]
     fn r20_restore_is_deferred_and_conditional() {
         let mut cb = arboard::Clipboard::new().unwrap();
-        let original = cb.get_text().ok(); // preserve the dev machine's clipboard
+        let original = SavedClipboard::capture(&mut cb); // preserve the dev machine's clipboard
 
         // Still holding the pasted text after the delay -> restored.
         cb.set_text("r20-pasted").unwrap();
         let t0 = std::time::Instant::now();
-        restore_clipboard_later("r20-pasted".into(), "r20-saved".into(), 60);
+        restore_clipboard_later("r20-pasted".into(), SavedClipboard::Text("r20-saved".into()), 60);
         assert!(
             t0.elapsed() < std::time::Duration::from_millis(50),
             "restore_clipboard_later must return immediately"
@@ -157,13 +189,23 @@ mod restore_tests {
 
         // Clipboard changed in the meantime -> left alone.
         cb.set_text("r20-pasted").unwrap();
-        restore_clipboard_later("r20-pasted".into(), "r20-saved".into(), 60);
+        restore_clipboard_later("r20-pasted".into(), SavedClipboard::Text("r20-saved".into()), 60);
         cb.set_text("r20-user-copied").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(250));
         assert_eq!(cb.get_text().unwrap(), "r20-user-copied", "newer write wins");
 
-        if let Some(original) = original {
-            let _ = cb.set_text(original);
-        }
+        cb.clear().unwrap();
+        let empty = SavedClipboard::capture(&mut cb);
+        cb.set_text("temporary transcript").unwrap();
+        empty.restore(&mut cb).unwrap();
+        assert!(cb.get_text().is_err());
+
+        let pixels = vec![255, 0, 0, 255];
+        cb.set_image(arboard::ImageData { width: 1, height: 1, bytes: pixels.clone().into() }).unwrap();
+        let image = SavedClipboard::capture(&mut cb);
+        cb.set_text("temporary transcript").unwrap();
+        image.restore(&mut cb).unwrap();
+        assert_eq!(cb.get_image().unwrap().bytes.as_ref(), pixels.as_slice());
+        original.restore(&mut cb).unwrap();
     }
 }

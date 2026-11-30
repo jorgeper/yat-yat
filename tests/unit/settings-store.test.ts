@@ -11,7 +11,7 @@ describe("U1: settings store", () => {
     expect(s.hotkey).toBe("command_right");
     expect(s.activation_mode).toBe("toggle");
     expect(s.output_method).toBe("paste");
-    expect(s.keep_history).toBe(true);
+    expect(s.keep_history).toBe(false);
     expect(s.collapse_repeats).toBe(true);
     expect(s.filler_words).toEqual(DEFAULT_FILLERS);
     expect(s.enhancement.enabled).toBe(false);

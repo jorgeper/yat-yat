@@ -1,3 +1,32 @@
 fn main() {
-    tauri_build::build()
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "get_settings",
+        "set_settings",
+        "list_models",
+        "download_model",
+        "cancel_download",
+        "delete_model",
+        "set_active_model",
+        "get_history",
+        "clear_history",
+        "copy_text",
+        "retry_last_transcription",
+        "toggle_dictation",
+        "cancel_dictation",
+        "test_enhancement",
+        "list_input_devices",
+        "start_hotkey_capture",
+        "stop_hotkey_capture",
+        "initialize_capture",
+        "get_app_info",
+        "open_settings",
+        "tray_item_visible",
+        "open_menu_bar_settings",
+        "list_user_themes",
+        "resolve_focus_prompt",
+        "get_uninstall_plan",
+        "uninstall_app",
+        "wiggle_tray",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("Tauri build");
 }

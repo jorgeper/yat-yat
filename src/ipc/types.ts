@@ -153,7 +153,7 @@ export function defaultSettings(): Settings {
     output_method: "paste",
     input_device: null,
     launch_at_login: false,
-    keep_history: true,
+    keep_history: false,
     collapse_repeats: true,
     // Mirrors settings.rs: default OFF since 0.1.0-alpha.10 (supersedes
     // SPEC3 FR-L1 — see the ARCHITECTURE.md divergence note).

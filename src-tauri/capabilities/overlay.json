@@ -1,0 +1,16 @@
+{
+  "identifier": "overlay",
+  "description": "Recording overlay controls and events",
+  "windows": [
+    "overlay"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-list-user-themes",
+    "allow-wiggle-tray",
+    "allow-cancel-dictation",
+    "allow-resolve-focus-prompt",
+    "allow-open-settings"
+  ]
+}

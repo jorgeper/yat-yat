@@ -22,6 +22,7 @@ export default function GeneralSection({
   refreshHistory: () => void;
   rerunSetup: () => Promise<void>;
 }) {
+  const [offerDeletion, setOfferDeletion] = useState(false);
   const [devices, setDevices] = useState<string[]>([]);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [uninstallOpen, setUninstallOpen] = useState(false);
@@ -157,14 +158,16 @@ export default function GeneralSection({
           <div>
             <div className="row-label">Keep history</div>
             <div className="row-sub">
-              Stores your last 20 transcriptions and the most recent recording (for Retry). Off
-              keeps everything in memory only.
+              Stores your last 20 transcriptions and the most recent recording (for Retry). Turning this off stops saving new dictations.
             </div>
           </div>
           <Toggle
             checked={settings.keep_history}
             testId="keep-history"
-            onChange={(v) => save({ ...settings, keep_history: v })}
+            onChange={async (v) => {
+              await save({ ...settings, keep_history: v });
+              setOfferDeletion(!v);
+            }}
           />
         </div>
         <div className="row">
@@ -180,16 +183,17 @@ export default function GeneralSection({
           </button>
         </div>
         <div className="row">
-          <div className="row-label">Clear history</div>
+          <div className="row-label">{offerDeletion ? "Delete previously saved history and audio?" : "Clear history"}</div>
           <button
             className="btn danger"
             data-testid="clear-history"
             onClick={async () => {
               await api.clearHistory();
+              setOfferDeletion(false);
               refreshHistory();
             }}
           >
-            Clear
+            {offerDeletion ? "Delete saved history" : "Clear"}
           </button>
         </div>
         <div className="row">
