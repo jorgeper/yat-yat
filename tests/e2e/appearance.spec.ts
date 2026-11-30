@@ -11,7 +11,7 @@ test("E13a: pickers render, persist, and survive a reload", async ({ page }) => 
   await expect(page.getByTestId("appearance-preview")).toBeVisible();
   await expect(page.getByTestId("preview-canvas")).toBeVisible();
   await expect(page.getByTestId("effect-picker").locator("button")).toHaveCount(7);
-  await expect(page.getByTestId("theme-picker").locator("button")).toHaveCount(10);
+  await expect(page.getByTestId("theme-picker").locator("button")).toHaveCount(12);
 
   // Defaults selected.
   await expect(page.getByTestId("effect-ribbon")).toHaveClass(/selected/);

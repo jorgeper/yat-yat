@@ -13,9 +13,9 @@ Yat Yat creates this folder (and a copy of this guide) on first run.
 
 ## The built-in catalog
 
-Indigo (default), Phosphor (CRT green), Amber Terminal, Vaporwave, Nord,
-Dracula, Solarized Dark, Solarized Light, Rosé Pine, Catppuccin Mocha,
-Newsprint (light, serif), High Contrast.
+Midnight (default), Apricot, One-Bit, Clay, Graphite, Sorbet, Lagoon, Peony,
+Wisteria, Fog, Windows Acrylic, and macOS Glass. Both platform-inspired
+themes are available on either OS and pair with every effect.
 
 ## Anatomy of a theme
 

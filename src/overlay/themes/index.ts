@@ -1,5 +1,5 @@
 // The built-in color catalog (owner-requested 2026-11-20, replacing the
-// SPEC6 FR-A3 / SPEC16 FR-T sets): 10 themes, each defining the full
+// SPEC6 FR-A3 / SPEC16 FR-T sets): each theme defines the full
 // CSS-variable contract on `.nh-theme` (the pill root and the settings
 // preview both carry that class) plus the optional ramp variables. A theme
 // is a COLOR only — any of them pairs with any effect. System font stacks
@@ -165,6 +165,24 @@ export const THEMES: ThemeDef[] = [
     recDot: "#c98a7e",
     ramp: ["#9db5a6", "#c4a9a0", "#a9aec4", "#c9c19a", "#9fb9c2"],
     font: SANS,
+  }),
+  theme("windows-acrylic", "Windows Acrylic", "dark", {
+    bg: "linear-gradient(180deg, rgba(45, 38, 47, 0.82), rgba(31, 26, 34, 0.87))",
+    border: "rgba(255, 244, 250, 0.17)",
+    text: "#faf7fa",
+    recDot: "#ff888e",
+    ramp: ["#91caff", "#b2dfff", "#d9efff"],
+    font: '"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif',
+    shadow: "inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 2px 8px rgba(18, 12, 20, 0.22)",
+  }),
+  theme("macos-glass", "macOS Glass", "light", {
+    bg: "linear-gradient(165deg, rgba(255, 255, 255, 0.91), rgba(235, 241, 250, 0.79) 52%, rgba(250, 253, 255, 0.88))",
+    border: "rgba(255, 255, 255, 0.88)",
+    text: "#202633",
+    recDot: "#c13343",
+    ramp: ["#1766b8", "#387ea8", "#645aa3"],
+    font: SANS,
+    shadow: "inset 0 1px 1px white, inset 0 -1px 2px rgba(88, 110, 145, 0.23), 0 2px 8px rgba(28, 42, 64, 0.21)",
   }),
 ];
 

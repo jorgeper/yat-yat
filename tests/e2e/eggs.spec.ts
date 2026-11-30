@@ -55,9 +55,9 @@ test("E17b: Konami unlocks Yat95 (outside the 10-theme picker) and toggles back"
   await page.goto("/");
   await expect(page.getByTestId("settings-root")).toBeVisible();
 
-  // The picker shows exactly 10 built-in swatches before...
+  // The picker shows exactly 12 built-in swatches before...
   await page.getByTestId("nav-appearance").click();
-  await expect(page.getByTestId("theme-picker").locator("[data-testid^=theme-]")).toHaveCount(10);
+  await expect(page.getByTestId("theme-picker").locator("[data-testid^=theme-]")).toHaveCount(12);
 
   for (const key of KONAMI_KEYS) await page.keyboard.press(key);
   await expect(page.getByTestId("egg-toast")).toBeVisible();
@@ -70,8 +70,8 @@ test("E17b: Konami unlocks Yat95 (outside the 10-theme picker) and toggles back"
     }),
   ).toBe("secret:yat95");
 
-  // ...and still exactly 10 after — the secret never joins the list.
-  await expect(page.getByTestId("theme-picker").locator("[data-testid^=theme-]")).toHaveCount(10);
+  // ...and still exactly 12 after — the secret never joins the list.
+  await expect(page.getByTestId("theme-picker").locator("[data-testid^=theme-]")).toHaveCount(12);
 
   // Konami again restores the previous theme.
   for (const key of KONAMI_KEYS) await page.keyboard.press(key);
