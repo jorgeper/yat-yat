@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 const PRESS_DEBOUNCE: Duration = Duration::from_millis(30);
+/// Longest the paste waits for the dictation hotkey to be let go.
+const HOTKEY_RELEASE_WAIT: Duration = Duration::from_secs(2);
+/// Gap between the paste keystroke and re-registering the dictation hotkey.
+const PASTE_KEYS_SETTLE: Duration = Duration::from_millis(40);
 /// Unanswered focus-guard prompts fall back to the clipboard (SPEC7 FR-G4).
 const FOCUS_PROMPT_TIMEOUT_SECS: u64 = 10;
 /// How often the chunker looks for a pause to cut at (chunking.rs).
@@ -964,6 +968,25 @@ fn deliver_text(app: &AppHandle, text: &str, copy_only: bool) {
         state.settings.read().unwrap().output_method
     };
 
+    // Never send the paste keystroke while the dictation hotkey is still
+    // down (toggle mode: the stop press outlives a fast transcription) — see
+    // `hotkey::wait_for_main_release`. Waited here, off the main thread.
+    if output_method == OutputMethod::Paste
+        && !crate::hotkey::wait_for_main_release(HOTKEY_RELEASE_WAIT)
+    {
+        log::warn!("dictation hotkey still held; pasting anyway");
+    }
+
+    // Take the dictation binding out of the keyboard hook while the paste
+    // keystroke is sent, so it can neither swallow the synthesized modifier
+    // nor fire on it (see `HotkeyService::set_main_suspended`).
+    let suspend_hotkey = output_method == OutputMethod::Paste;
+    if suspend_hotkey {
+        if let Some(service) = state.hotkeys.lock().unwrap().as_ref() {
+            service.set_main_suspended(true);
+        }
+    }
+
     // Paste must happen on the main thread on macOS.
     let (done_tx, done_rx) = mpsc::channel::<bool>();
     {
@@ -1000,6 +1023,14 @@ fn deliver_text(app: &AppHandle, text: &str, copy_only: bool) {
     let _ = done_rx.recv_timeout(Duration::from_secs(10));
     // Delivered cue (SPEC7 FR-C2): after deliver returns, both output methods.
     crate::sounds::play(app, crate::sounds::Cue::Delivered);
+    if suspend_hotkey {
+        // Let the hook finish reporting the synthesized keys before the
+        // binding can match again.
+        std::thread::sleep(PASTE_KEYS_SETTLE);
+        if let Some(service) = state.hotkeys.lock().unwrap().as_ref() {
+            service.set_main_suspended(false);
+        }
+    }
 }
 
 /// Retry Last Transcription (FR-4.3): re-run STT + cleanup on the retained

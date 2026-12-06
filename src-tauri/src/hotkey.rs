@@ -27,6 +27,10 @@ pub enum Command {
         reply: mpsc::Sender<Result<()>>,
     },
     SetCancelRegistered(bool),
+    SetMainSuspended {
+        suspended: bool,
+        reply: mpsc::Sender<()>,
+    },
     #[cfg(target_os = "windows")]
     SetCaptureMode {
         capturing: bool,
@@ -47,6 +51,30 @@ pub struct HotkeyService {
 pub struct CaptureEvent {
     pub hotkey_string: String,
     pub is_key_down: bool,
+}
+
+/// True while the main dictation hotkey is physically held, as reported by
+/// the hotkey manager. Written only by the manager thread.
+static MAIN_HELD: AtomicBool = AtomicBool::new(false);
+
+/// Block until the main hotkey is released, or `timeout` passes. Returns
+/// true if it was released.
+///
+/// The paste keystroke must not be sent while the hotkey is down: the
+/// keyboard hook swallows every modifier change that still matches a
+/// registered binding, and it cannot tell synthesized keys from real ones.
+/// With the default "ctrl_right" in toggle mode, a fast model finishes while
+/// the stop press is still held, the synthesized Ctrl is swallowed, and the
+/// V arrives alone — the target gets a literal "v" instead of the paste.
+pub fn wait_for_main_release(timeout: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    while MAIN_HELD.load(Ordering::SeqCst) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
 }
 
 /// Validate a binding string without registering it.
@@ -92,6 +120,23 @@ impl HotkeyService {
 
     pub fn set_cancel_registered(&self, registered: bool) {
         let _ = self.tx.send(Command::SetCancelRegistered(registered));
+    }
+
+    /// Unregister (`true`) or restore (`false`) the main binding around the
+    /// synthesized paste keystroke. While registered, a modifier-only binding
+    /// that the paste modifier satisfies ("ctrl", "ctrl_left" on Windows)
+    /// would swallow the synthesized Ctrl — the target gets a bare "v" — and
+    /// fire as if the user had pressed the hotkey. Returns once the manager
+    /// thread has applied the change.
+    pub fn set_main_suspended(&self, suspended: bool) {
+        let (reply, rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Command::SetMainSuspended { suspended, reply })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
     }
 
     /// Capture the next key combo for the settings recorder UI. Events are
@@ -191,8 +236,9 @@ fn manager_thread(
     init_tx: mpsc::Sender<Result<()>>,
     capture_active: Arc<AtomicBool>,
 ) {
-    #[cfg(target_os = "windows")]
     let mut main_binding = main_binding;
+    // The main binding is unregistered for the duration of a paste keystroke.
+    let mut suspended = false;
     let mut manager = match HotkeyManager::new_with_blocking() {
         Ok(m) => m,
         Err(e) => {
@@ -215,10 +261,13 @@ fn manager_thread(
 
     loop {
         while let Some(event) = manager.try_recv() {
+            let pressed = event.state == HotkeyState::Pressed;
+            if Some(event.id) == main_id {
+                MAIN_HELD.store(pressed, Ordering::SeqCst);
+            }
             if capture_active.load(Ordering::SeqCst) {
                 continue;
             }
-            let pressed = event.state == HotkeyState::Pressed;
             if Some(event.id) == main_id {
                 let state = app.state::<crate::state::AppState>();
                 state.pipeline.hotkey(pressed);
@@ -231,14 +280,14 @@ fn manager_thread(
             Ok(Command::SetMainBinding { binding, reply }) => {
                 if let Some(id) = main_id.take() {
                     let _ = manager.unregister(id);
+                    // No release event will come for an unregistered binding.
+                    MAIN_HELD.store(false, Ordering::SeqCst);
                 }
                 let result = register(&mut manager, &binding);
                 match result {
                     Ok(id) => {
-                        #[cfg(target_os = "windows")]
-                        {
-                            main_binding = binding;
-                        }
+                        main_binding = binding;
+                        suspended = false;
                         main_id = Some(id);
                         let _ = reply.send(Ok(()));
                     }
@@ -250,8 +299,12 @@ fn manager_thread(
             #[cfg(target_os = "windows")]
             Ok(Command::SetCaptureMode { capturing, reply }) => {
                 let result = if capturing {
+                    // The recorder owns the binding now; a pending paste
+                    // resume must not re-register it underneath.
+                    suspended = false;
                     if let Some(id) = main_id {
                         manager.unregister(id).map_err(anyhow::Error::from).map(|()| {
+                            MAIN_HELD.store(false, Ordering::SeqCst);
                             main_id = None;
                         })
                     } else {
@@ -265,6 +318,27 @@ fn manager_thread(
                     Ok(())
                 };
                 let _ = reply.send(result);
+            }
+            Ok(Command::SetMainSuspended {
+                suspended: suspend,
+                reply,
+            }) => {
+                if suspend {
+                    if let Some(id) = main_id.take() {
+                        let _ = manager.unregister(id);
+                        MAIN_HELD.store(false, Ordering::SeqCst);
+                        suspended = true;
+                    }
+                } else if suspended {
+                    suspended = false;
+                    if main_id.is_none() {
+                        match register(&mut manager, &main_binding) {
+                            Ok(id) => main_id = Some(id),
+                            Err(e) => log::error!("restoring hotkey after paste: {e}"),
+                        }
+                    }
+                }
+                let _ = reply.send(());
             }
             Ok(Command::SetCancelRegistered(true)) => {
                 if cancel_id.is_none() {
