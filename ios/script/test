@@ -54,6 +54,7 @@ find_simulator() {
 }
 
 tests "core library" swift test --package-path Core --build-path build/core
+step "speech model" script/speech
 step "project" xcodegen
 step "iPhone build" script/check-iphone-build
 step "simulator build" xcode build-for-testing -destination "generic/platform=iOS Simulator" ARCHS=arm64

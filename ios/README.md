@@ -5,22 +5,43 @@ again, and the text is in the field. Speech recognition is NVIDIA's Parakeet mod
 downloading the model once, nothing uses the network.
 
 **State:** the keyboard records and shows how loud it is, how long the first sound took and how much memory iOS gives
-it. It does not write text yet. All of this ran in the iOS simulator only, not on a real iPhone.
+it. It does not write text yet. The speech model already works on the Mac. The keyboard ran in the iOS simulator only,
+not on a real iPhone.
 
 The plan, what iOS allows, and the reasons are in
 [the design document](docs/design/2026-12-13-offline-dictation-keyboard.md).
 
 ## Run the tests
 
-You need Xcode 27.2 with the iOS 27.2 simulator, and `brew install xcodegen`.
+You need Xcode 27.2 with the iOS 27.2 simulator, and `brew install xcodegen`. Fetch the speech models and the
+recordings that measure them once. They are 1.6 GB, and nothing else here needs a network:
+
+```
+script/fetch
+```
+
+Then:
 
 ```
 script/test
 ```
 
-This builds everything, makes a new simulator, switches the keyboard on in it, uses the keyboard in our app and in
-Apple's Messages, and deletes the simulator. A second, small one has a home button. All of it takes between five and
-six minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
+This builds everything, measures the speech model, makes a new simulator, switches the keyboard on in it, uses the
+keyboard in our app and in Apple's Messages, and deletes the simulator. A second, small one has a home button. All of it
+takes between six and seven minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
+
+## Measure the speech model
+
+```
+script/speech --all
+```
+
+This reads 5.4 hours of recorded sentences on this Mac and counts the wrong words. It fails when they are more than the
+design allows. `script/test` does the same with every tenth recording. To see the text of a recording of your own:
+
+```
+build/core/release/yat read Models/v3 recording.m4a
+```
 
 ## Put it on the iPhone
 
@@ -43,10 +64,17 @@ script/events
 
 | Folder | What is in it |
 |---|---|
-| `Core` | Swift package for app, keyboard and Mac: the state of a dictation, events, settings, memory. Its tests run on the Mac |
+| `Core` | Swift package for app, keyboard and Mac: speech model, the state of a dictation, events, settings, memory. Its tests run on the Mac |
 | `Keyboard` | The keyboard, and `Microphone.html`, the web page that records for it |
 | `App` | The app: setup steps and a field to try the keyboard |
 | `KeyboardTests` | Tests of the web page in the real WebKit |
 | `UITests` | Tests that use the keyboard as a person does |
 | `docs/design` | The design document |
+| `models.json` | Where the speech models come from, and the checksum of every file |
+| `Models`, `Recordings` | Made by `script/fetch`, not in git |
 | `project.yml` | The Xcode project, made by `xcodegen` |
+
+## Credits
+
+The speech models are NVIDIA's Parakeet v3 and Parakeet Ultra by Moondream, both in the Core ML version of
+FluidInference. The recordings are LibriSpeech. All of them are licensed CC BY 4.0.

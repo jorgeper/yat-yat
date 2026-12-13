@@ -1,6 +1,7 @@
 {
   "checks": {
     "run": {"tests": "script/test"},
+    "link": ["Models", "Recordings"],
     "timeout_minutes": 30
   }
 }

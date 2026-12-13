@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Fetches the speech models into Models/, and the recordings that measure them into Recordings/.
+
+This runs once, and nothing else in the tests needs a network. Files that are already there and unharmed stay.
+"""
+import concurrent.futures
+import hashlib
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+RECORDINGS = ROOT / "Recordings"
+# LibriSpeech "test-clean": 2,620 sentences that volunteers read from books, 5.4 hours, licensed CC BY 4.0.
+BOOKS = "https://www.openslr.org/resources/12/test-clean.tar.gz"
+BOOKS_SHA256 = "39fde525e59672dc6d1551919b1478f724438a95aa55f874b576be21967e6c23"
+GERMAN = [
+    "Kannst du mir bitte die Unterlagen bis Freitagnachmittag schicken? Ich brauche sie für die Besprechung.",
+    "Wir treffen uns um halb acht am Hauptbahnhof und gehen dann zusammen etwas essen.",
+    "Die Rechnung beträgt zweihundertfünfzig Euro und ist innerhalb von vierzehn Tagen fällig.",
+    "Ich glaube, wir sollten das Projekt um eine Woche verschieben, damit alles in Ruhe getestet werden kann.",
+]
+
+
+def digest(path):
+    result = hashlib.sha256()
+    with open(path, "rb") as file:
+        while block := file.read(1 << 20):
+            result.update(block)
+    return result.hexdigest()
+
+
+def fetch(address, path, sha256):
+    if path.exists() and digest(path) == sha256:
+        return
+    print("fetching", path.relative_to(ROOT), flush=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    request = urllib.request.Request(address, headers={"User-Agent": "fetch"})
+    with urllib.request.urlopen(request, timeout=60) as response, open(part, "wb") as file:
+        shutil.copyfileobj(response, file, 1 << 20)
+    if digest(part) != sha256:
+        sys.exit(f"error: {address} is not the file that models.json or this script expects")
+    part.rename(path)
+
+
+def fetch_models():
+    files = [
+        (model["source"] + file["source"], ROOT / "Models" / model["id"] / file["path"], file["sha256"])
+        for model in json.loads((ROOT / "models.json").read_text())
+        for file in model["files"]
+    ]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda file: fetch(*file), files))
+
+
+def write_list(name, recordings):
+    """One line per recording: its file or files, a tab, and the words in it."""
+    lines = (f"{','.join(str(file.relative_to(RECORDINGS)) for file in files)}\t{text}\n" for files, text in recordings)
+    part = RECORDINGS / f"{name}.part"  # a list that exists is complete
+    part.write_text("".join(lines))
+    part.rename(RECORDINGS / name)
+
+
+def fetch_books():
+    if (RECORDINGS / "clips.tsv").exists():
+        return
+    archive = RECORDINGS / "test-clean.tar.gz"
+    fetch(BOOKS, archive, BOOKS_SHA256)
+    with tarfile.open(archive) as tar:
+        tar.extractall(RECORDINGS)
+    archive.unlink()
+
+    chapters = []
+    for transcript in sorted((RECORDINGS / "LibriSpeech/test-clean").glob("*/*/*.trans.txt")):
+        lines = [line.split(" ", 1) for line in transcript.read_text().splitlines()]
+        chapters.append([([transcript.parent / f"{name}.flac"], text) for name, text in lines])
+    # Every second chapter, its first 22 sentences in a row: recordings of up to five minutes.
+    long = [chapter[:22] for chapter in chapters[::2]]
+    write_list("long.tsv", [([file for files, _ in part for file in files], " ".join(text for _, text in part)) for part in long])
+    write_list("clips.tsv", [clip for chapter in chapters for clip in chapter])
+
+
+def make_german():
+    """Spoken by this Mac into files, not aloud."""
+    if (RECORDINGS / "german.tsv").exists():
+        return
+    folder = RECORDINGS / "german"
+    folder.mkdir(parents=True, exist_ok=True)
+    files = [folder / f"{i}.wav" for i in range(len(GERMAN))]
+    for file, text in zip(files, GERMAN):
+        subprocess.run(["say", "-v", "Anna", "-r", "190", "-o", file, "--data-format=LEI16@16000", text], check=True)
+    write_list("german.tsv", [([file], text) for file, text in zip(files, GERMAN)])
+
+
+fetch_models()
+fetch_books()
+make_german()

@@ -11,8 +11,9 @@ xcuserdata/
 .build/
 .swiftpm/
 
-# Model weights: downloaded at run time or by a script, never committed
-/Models/
+# Model weights and recordings: script/fetch gets them. No slash at the end, because in a check they are links
+/Models
+/Recordings
 *.mlmodelc/
 *.mlpackage/
 
