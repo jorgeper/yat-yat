@@ -1,0 +1,20 @@
+.DS_Store
+
+# Xcode
+DerivedData/
+build/
+*.xcresult
+xcuserdata/
+*.xcuserstate
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# Model weights: downloaded at run time or by a script, never committed
+/Models/
+*.mlmodelc/
+*.mlpackage/
+
+# offline-katana worktrees
+.worktrees/
