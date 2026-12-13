@@ -27,8 +27,9 @@ final class WebMicrophoneTests {
   private var received: [MicrophoneEvent] = []
 
   private lazy var microphone: WebMicrophone = {
-    let microphone = WebMicrophone(events: Events(process: "test", in: nil), source: source + "<script>\(helpers)\n\(addition)</script>") {
-      [weak self] in await self?.obstacle()
+    let events = Events(process: "test", in: SharedFolder(url: .temporaryDirectory))
+    let microphone = WebMicrophone(events: events, source: source + "<script>\(helpers)\n\(addition)</script>") { [weak self] in
+      await self?.obstacle()
     }
     microphone.onEvent = { [weak self] in self?.received.append($1) }
     microphone.move(to: window.rootViewController!.view)
@@ -108,10 +109,11 @@ final class WebMicrophoneTests {
     try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
   }
 
+  /// Nobody calls `stop` here: iOS can end or forget the keyboard.
   @Test func thePageClosesByItselfWhenTheKeyboardIsGone() async throws {
     microphone.start(1)
     try await until { loudest > 0 }
-    try await run("signOfLife = () => {}")
+    window.rootViewController?.view.removeFromSuperview()
     try await until { hasEnded }
     #expect(received.last == .closed(reason: "no sign of life"))
   }

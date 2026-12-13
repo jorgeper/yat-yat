@@ -78,6 +78,7 @@ The repository holds a README and nothing else. This section records what the pl
 | Live text, read again after every second, 1,918 reads | Shown words were lost once with v3 and never with Ultra, after the repairs described under "Speech model". Without them, v3 returned nothing in 6 % of reads |
 | The same recordings 30 dB quieter | The same word errors |
 | 300 reads without releasing temporary objects | 235 MB more memory. With a release after each read, no growth |
+| Eight ways to leave the keyboard while it records, on a simulator with a home button, and four of them on a large one | iOS reports them differently. After a swipe or our own globe key, `viewDidDisappear` can be missing. When the host app ends, only the scene is reported as disconnected |
 
 The simulator cannot show the microphone permission, Full Access rules, the memory limit, the Neural Engine, automatic locking or background suspension.
 
@@ -203,6 +204,7 @@ Apple's own small microphone below the keyboard should go away when the keyboard
 - **Release.** The page confirms that the microphone is closed. If it does not within 2 s, the keyboard throws the page away, which closes it too.
 - **Interruptions.** A call, Siri, an alarm or a notification tone can stop the sound. After 1 s without sound the button says "Interrupted" and the page tries to resume. After 6 s the dictation ends with the sound so far. A headset that is taken off counts as an interruption, too. If WebKit ends the microphone for good, the dictation ends at once with the sound so far.
 - **Sign of life.** The keyboard sends one every second. After 3 s without it the page closes the microphone by itself.
+- **Leaving.** The keyboard stops the recording 0.5 s after its last view has gone. It notices that by `viewWillDisappear` or by the end of the view's scene, whichever comes first, because no single report comes in every case.
 - **Raw sound.** Echo cancellation, noise suppression and automatic gain are off, because a quieter recording did no harm in our test. A setting turns Apple's voice processing on, to compare on the phone.
 - **Other sound.** Music pauses while the keyboard records (F13). W5 builds the order that worked once: the keyboard opens its own sound session before the recording, and tells other apps after it that they may go on.
 

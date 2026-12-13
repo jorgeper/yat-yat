@@ -3,15 +3,17 @@ import Testing
 @testable import YatCore
 
 struct SupportTests {
-  private let folder = SharedFolder(url: .temporaryDirectory.appending(path: UUID().uuidString))
+  private let place = URL.temporaryDirectory.appending(path: UUID().uuidString)
+  private let folder: SharedFolder
+
+  init() { folder = SharedFolder(url: place) }
 
   @Test func eventsAreLinesOfJSONInTheOrderTheyHappened() throws {
     let events = Events(process: "keyboard", in: folder)
     events.log("first", ["ms": 12, "device": "iPhone\nMicrophone", "ok": true])
     events.log("second")
-    events.flush()
 
-    let text = try String(contentsOf: folder.url.appending(path: "events/keyboard.jsonl"), encoding: .utf8)
+    let text = try String(contentsOf: place.appending(path: "events/keyboard.jsonl"), encoding: .utf8)
     let lines = try text.split(separator: "\n").map { try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
     #expect(lines.map { $0?["event"] as? String } == ["first", "second"])
     #expect(lines[0]?["ms"] as? Int == 12)
@@ -25,9 +27,8 @@ struct SupportTests {
     let writers = [Events(process: "keyboard", in: folder), Events(process: "keyboard", in: folder)]
     DispatchQueue.concurrentPerform(iterations: 2) { writer in
       for number in 0..<500 { writers[writer].log("\(writer)", ["number": .number(Double(number))]) }
-      writers[writer].flush()
     }
-    let text = try String(contentsOf: folder.url.appending(path: "events/keyboard.jsonl"), encoding: .utf8)
+    let text = try String(contentsOf: place.appending(path: "events/keyboard.jsonl"), encoding: .utf8)
     let lines = text.split(separator: "\n")
     #expect(lines.count == 1000)
     #expect(lines.allSatisfy { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) != nil })
@@ -38,16 +39,24 @@ struct SupportTests {
     try Data(repeating: 65, count: 600_000).write(to: file)
     let events = Events(process: "keyboard", in: folder)
     events.log("new")
-    events.flush()
     #expect(try Data(contentsOf: file).count < 200)
     #expect(try Data(contentsOf: folder.folder("events").appending(path: "keyboard.old.jsonl")).count == 600_000)
   }
 
-  @Test func nothingIsWrittenWithoutASharedFolder() {
-    Events(process: "keyboard", in: nil).log("lost")
-    let settings = Settings(nil)
+  /// iOS can grant Full Access a moment after the keyboard has started.
+  @Test func worksWhenTheFolderCanBeUsedOnlyLater() throws {
+    try Data().write(to: place)  // a file in its place: no folder can be made
+    let events = Events(process: "keyboard", in: folder), settings = Settings(folder)
+    events.log("early")
     settings.mayUseMicrophone = true
     #expect(!settings.mayUseMicrophone)
+
+    try FileManager.default.removeItem(at: place)
+    events.log("late")
+    let text = try String(contentsOf: place.appending(path: "events/keyboard.jsonl"), encoding: .utf8)
+    #expect(text.split(separator: "\n").map { $0.contains("early") } == [true, false])
+    settings.mayUseMicrophone = true
+    #expect(settings.mayUseMicrophone)
   }
 
   @Test func theKeyboardReadsWhatTheAppWrote() {

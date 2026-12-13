@@ -1,0 +1,45 @@
+import XCTest
+
+/// What the tests of the keyboard have in common.
+@MainActor
+class KeyboardTestCase: XCTestCase {
+  let app = XCUIApplication()
+  let messages = XCUIApplication(bundleIdentifier: "com.apple.MobileSMS")
+
+  override func setUp() async throws { continueAfterFailure = false }
+
+  /// Opens our app, which has a text field to try the keyboard in.
+  func openTryField() -> XCUIElement {
+    app.launch()
+    return app.textViews["try"]
+  }
+
+  /// Opens the first conversation in Apple's Messages. A new simulator comes with some.
+  func openMessageField() -> XCUIElement {
+    messages.terminate()
+    messages.launch()
+    for title in ["Continue", "OK", "Not Now"] where messages.buttons[title].waitForExistence(timeout: 2) {
+      messages.buttons[title].tap()
+    }
+    XCTAssertTrue(messages.cells.firstMatch.waitForExistence(timeout: 10))
+    messages.cells.firstMatch.tap()
+    return messages.descendants(matching: .any).matching(identifier: "messageBodyField").firstMatch
+  }
+
+  func showKeyboard(in host: XCUIApplication, field: XCUIElement) {
+    XCTAssertTrue(field.waitForExistence(timeout: 20), "no text field")
+    field.tap()
+    let microphone = host.buttons["microphone"]
+    // iOS shows the keyboard that was used last, so an earlier test can have left Apple's.
+    if !microphone.waitForExistence(timeout: 15) { host.buttons["Next keyboard"].tap() }
+    XCTAssertTrue(microphone.waitForExistence(timeout: 15), "our keyboard does not appear")
+  }
+
+  func waitForButton(_ state: String, in host: XCUIApplication, timeout: TimeInterval = 8) {
+    let button = host.buttons["microphone"]
+    let reached = expectation(for: NSPredicate(format: "value == %@", state), evaluatedWith: button)
+    if XCTWaiter().wait(for: [reached], timeout: timeout) != .completed {
+      XCTFail("the button says \(button.value ?? "nothing") instead of \(state). Status: \(host.staticTexts["status"].label)")
+    }
+  }
+}

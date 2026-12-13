@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Prints the ID of the connected iPhone, or says what is missing.
+
+usage: script/iphone [--simulated]    takes a running simulator instead. Apple's tool lists both in the same way, so
+                                      script/test can try this without an iPhone
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+OLDEST = (27, 2)
+
+
+def devices():
+    environment = {"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", **os.environ}
+    with tempfile.NamedTemporaryFile(suffix=".json") as file:
+        asked = subprocess.run(["xcrun", "devicectl", "list", "devices", "--quiet", "--json-output", file.name], env=environment)
+        if asked.returncode:
+            sys.exit("error: Apple's devicectl does not answer. Open Xcode once, then try again.")
+        return json.load(file)["result"]["devices"]
+
+
+def find(value, key):
+    """Apple is moving these fields to other places, so look for the name only."""
+    if isinstance(value, dict):
+        if key in value:
+            return value[key]
+        value = list(value.values())
+    if isinstance(value, list):
+        return next((found for item in value if (found := find(item, key)) is not None), None)
+    return None
+
+
+def connection(device):
+    """connected, disconnected (there, but not in use) or unavailable"""
+    return find(device, "tunnelState") or (find(device, "connection") or {}).get("state")
+
+
+wanted = "simulated" if sys.argv[1:] == ["--simulated"] else "physical"
+phones = [d for d in devices() if find(d, "reality") == wanted and find(d, "deviceType") == "iPhone"]
+phones = [d for d in phones if connection(d) != "unavailable"]
+if not phones:
+    sys.exit("No iPhone. Connect it with a cable, unlock it and tap Trust.")
+phone = max(phones, key=lambda d: connection(d) == "connected")
+# When Apple renames a field, it is missing here. That stops nobody, because the next step fails with a reason anyway.
+if find(phone, "pairingState") not in ("paired", None):
+    sys.exit("The iPhone does not trust this Mac yet. Unlock it and tap Trust.")
+if find(phone, "developerModeStatus") == "disabled":
+    sys.exit("Developer Mode is off. On the iPhone: Settings, Privacy & Security, Developer Mode. It restarts then.")
+version = find(phone, "osVersionNumber")
+version = version if isinstance(version, str) else (version or {}).get("stringValue")
+if version and tuple(int(n) for n in version.split(".")[:2]) < OLDEST:
+    sys.exit(f"The iPhone has iOS {version}. YatYat needs {'.'.join(map(str, OLDEST))} or later.")
+print(find(phone, "udid"))

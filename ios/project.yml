@@ -21,6 +21,7 @@ targets:
     platform: iOS
     sources: [App]
     dependencies:
+      - target: Keyboard
       - {package: Core, product: YatCore}
     info:
       path: App/Info.plist
@@ -29,33 +30,68 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SharedFolder: $(SHARED_FOLDER)
-        NSMicrophoneUsageDescription: YatYat turns what you say into text. The sound stays on this iPhone.
+        NSMicrophoneUsageDescription: &microphone YatYat turns what you say into text. The sound stays on this iPhone.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-    entitlements:
+    entitlements: &entitlements
       path: App/YatYat.entitlements
       properties:
         com.apple.security.application-groups: [$(SHARED_FOLDER)]
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+  Keyboard:
+    type: app-extension
+    platform: iOS
+    sources: [Keyboard]
+    dependencies:
+      - {package: Core, product: YatCore}
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: YatYat
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SharedFolder: $(SHARED_FOLDER)
+        # WebKit refuses a keyboard that lacks this text itself, whatever the app says.
+        NSMicrophoneUsageDescription: *microphone
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+    entitlements: *entitlements
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboard
+      APPLICATION_EXTENSION_API_ONLY: YES
   KeyboardTests:
     type: bundle.unit-test
     platform: iOS
     # iOS cannot load a keyboard into a test, so the tests run inside the app with the files they need.
-    sources: [KeyboardTests, Keyboard/WebMicrophone.swift, Keyboard/Microphone.html]
+    sources: [KeyboardTests, Keyboard/WebMicrophone.swift, Keyboard/Microphone.html, Keyboard/ViewsOnScreen.swift]
     dependencies:
       - target: YatYat
       - {package: Core, product: YatCore}
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboardtests
       GENERATE_INFOPLIST_FILE: YES
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{target: YatYat}]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).uitests
+      GENERATE_INFOPLIST_FILE: YES
 schemes:
   YatYat:
     build:
-      targets: {YatYat: all, KeyboardTests: [test]}
+      targets: {YatYat: all, KeyboardTests: [test], UITests: [test]}
     test:
-      targets: [KeyboardTests]
+      targets: [KeyboardTests, UITests]

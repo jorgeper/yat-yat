@@ -1,18 +1,27 @@
 #!/bin/bash
-# Makes a new simulator with the app and its microphone permission, and prints its ID.
+# Makes a new simulator with the keyboard switched on, the steps a person does in Settings, and prints its ID.
 # usage: script/simulator <name> <YatYat.app> [device type, such as iPhone-SE-3rd-generation]
 set -euo pipefail
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 name=$1 app=$2 device=com.apple.CoreSimulator.SimDeviceType.${3:-iPhone-18-Pro}
 app_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+keyboard=$app_id.keyboard english="en_US@sw=QWERTY;hw=Automatic"
 
 id=$(xcrun simctl create "$name" "$device")  # with the newest iOS that fits
 trap 'xcrun simctl delete "$id"' EXIT
 trap 'exit 1' INT TERM  # without this, Ctrl-C skips the line above
 {
   xcrun simctl bootstatus "$id" -b
+  # iOS forgets a keyboard that is switched on before its app exists.
   xcrun simctl install "$id" "$app"
   xcrun simctl privacy "$id" grant microphone "$app_id"
+  for bundle in "$app_id" "$keyboard"; do xcrun simctl privacy "$id" grant kTCCServiceKeyboardNetwork "$bundle"; done  # Full Access
+  settings() { xcrun simctl spawn "$id" defaults write "$@"; }
+  settings -g AppleKeyboards -array "$english" "$keyboard"
+  settings -g AppleKeyboardsExpanded -int 1
+  settings -g KeyboardLastUsed "$keyboard"
+  settings com.apple.keyboard.preferences KeyboardsCurrentAndNext -array "$keyboard" "$english"
+  settings com.apple.keyboard.preferences KeyboardLastUsed "$keyboard"
 } >&2
 trap - EXIT
 echo "$id"

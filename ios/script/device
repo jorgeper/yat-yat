@@ -1,0 +1,37 @@
+#!/bin/bash
+# Builds the app, signs it with your Apple account and installs it on the connected iPhone.
+# The first time, Xcode registers the app, the keyboard, their shared folder and the iPhone with Apple, under your
+# account, and makes a signing certificate if there is none.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+phone=$(script/iphone)
+
+if [ ! -f local.xcconfig ]; then
+  team=$({ security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject; } 2> /dev/null |
+    sed -nE 's/.*OU ?= ?([A-Z0-9]{10}).*/\1/p') || true
+  if [ -z "$team" ]; then echo "No signing certificate. In Xcode: Settings, Accounts, add your Apple account." >&2; exit 1; fi
+  printf '// If Apple says that the ID is taken, add a line such as: APP_ID = com.yourname.yatyat\nDEVELOPMENT_TEAM = %s\n' "$team" > local.xcconfig
+fi
+
+mkdir -p build
+xcodegen --quiet
+echo "Building and signing. The first time, this registers app, keyboard, shared folder and iPhone with Apple."
+if ! xcodebuild build -quiet -project YatYat.xcodeproj -scheme YatYat -configuration Release -destination "id=$phone" \
+  -derivedDataPath build/derived -allowProvisioningUpdates -allowProvisioningDeviceRegistration > build/device.log 2>&1; then
+  grep "error:" build/device.log | sort -u >&2 || true
+  echo "Everything is in $PWD/build/device.log" >&2
+  exit 1
+fi
+app=build/derived/Build/Products/Release-iphoneos/YatYat.app
+xcrun devicectl device install app --quiet --device "$phone" "$app"
+
+expires=$(security cms -D -i "$app/embedded.mobileprovision" | plutil -extract ExpirationDate raw -)
+cat <<END
+Installed. The signature is valid until $expires. After that, run this again.
+
+On the iPhone:
+1. Open YatYat. If iOS refuses, trust the developer first: Settings, General, VPN & Device Management.
+2. Allow the microphone, then follow the steps in the app.
+3. Dictate in Notes, then run script/events on this Mac.
+END

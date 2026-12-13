@@ -2,11 +2,11 @@ import Foundation
 
 /// Small values that the app writes and the keyboard reads.
 public struct Settings: Sendable {
-  private let file: URL?
+  private let shared: SharedFolder
 
-  public init(_ shared: SharedFolder?) {
-    file = (try? shared?.folder("settings"))?.appending(path: "settings.json")
-  }
+  public init(_ shared: SharedFolder) { self.shared = shared }
+
+  private var file: URL? { try? shared.folder("settings").appending(path: "settings.json") }
 
   /// Whether the app has the permission for the microphone. It counts for the keyboard, too.
   public var mayUseMicrophone: Bool {

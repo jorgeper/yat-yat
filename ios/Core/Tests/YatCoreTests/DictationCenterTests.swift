@@ -173,8 +173,7 @@ struct DictationCenterTests {
   }
 
   private func logged() throws -> [Line] {
-    events.flush()
-    let text = try Data(contentsOf: folder.url.appending(path: "events/test.jsonl"))
+    let text = try Data(contentsOf: folder.folder("events").appending(path: "test.jsonl"))
     return try text.split(separator: 10).map { try JSONDecoder().decode(Line.self, from: $0) }
   }
 

@@ -2,20 +2,21 @@ import Foundation
 
 /// The folder that the app and the keyboard share. Without Full Access the keyboard can neither read nor write it.
 public struct SharedFolder: Sendable {
-  public let url: URL
+  private let locate: @Sendable () -> URL?
 
-  public init(url: URL) { self.url = url }
+  public init(url: URL) { locate = { url } }
 
-  /// Nil when the signature lacks the App Group that `SharedFolder` in Info.plist names.
-  public init?(bundle: Bundle = .main) {
-    guard let group = bundle.object(forInfoDictionaryKey: "SharedFolder") as? String,
-      let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
-    else { return nil }
-    self.url = url
+  /// The App Group that `SharedFolder` in Info.plist names.
+  public init(bundle: Bundle = .main) {
+    let group = bundle.object(forInfoDictionaryKey: "SharedFolder") as? String ?? ""
+    locate = { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
   }
 
   /// A folder inside, created when missing. Nothing in it goes into a backup: it can hold spoken words.
+  ///
+  /// An error can be temporary: iOS may grant Full Access a moment after the keyboard has started. So ask again later.
   public func folder(_ name: String) throws -> URL {
+    guard let url = locate() else { throw CocoaError(.fileNoSuchFile) }
     var folder = url.appending(path: name, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     var values = URLResourceValues()

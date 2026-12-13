@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds everything and runs every test on this Mac, with no person involved. The last line says whether all passed.
-# usage: script/test [--keep]    --keep leaves the simulator running
+# usage: script/test [--keep]    --keep leaves the simulators running, to look at the keyboard
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
@@ -35,14 +35,39 @@ xcode() {
 }
 
 simulator=""
-cleanup() { [ -z "$simulator" ] || [ "$keep" = --keep ] || xcrun simctl delete "$simulator"; }
-trap cleanup EXIT
-trap 'exit 1' INT TERM  # without this, Ctrl-C skips the cleanup
-make_simulator() { simulator=$(script/simulator "yatyat-test-$$" build/derived/Build/Products/Debug-iphonesimulator/YatYat.app); }
+delete_simulator() { [ -z "$simulator" ] || [ "$keep" = --keep ] || xcrun simctl delete "$simulator"; }
+trap delete_simulator EXIT
+trap 'exit 1' INT TERM  # without this, Ctrl-C skips the line above
+app=build/derived/Build/Products/Debug-iphonesimulator/YatYat.app
+new_simulator() {
+  delete_simulator &&
+    simulator=$(script/simulator "yatyat-test-$$" "$app" "$1") &&
+    app_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist") &&
+    shared=$(xcrun simctl get_app_container "$simulator" "$app_id" groups | awk '{print $2}') &&
+    export TEST_RUNNER_EVENTS=$shared/events
+}
+
+# Apple's tool lists simulators and iPhones in the same way.
+find_simulator() {
+  local found
+  found=$(script/iphone --simulated) && xcrun simctl list devices booted | grep "($found)"
+}
 
 tests "core library" swift test --package-path Core --build-path build/core
 step "project" xcodegen
+step "iPhone build" script/check-iphone-build
 step "simulator build" xcode build-for-testing -destination "generic/platform=iOS Simulator" ARCHS=arm64
-step "new simulator" make_simulator
+step "new simulator" new_simulator iPhone-18-Pro
+step "device list" find_simulator
+without=UITests/NoFullAccessTests
 tests "web microphone" xcode test-without-building -destination "id=$simulator" -only-testing KeyboardTests
+tests "keyboard" xcode test-without-building -destination "id=$simulator" -only-testing UITests -skip-testing $without
+step "events" script/events --folder "$shared/events"
+for bundle in "$app_id" "$app_id.keyboard"; do xcrun simctl privacy "$simulator" revoke kTCCServiceKeyboardNetwork "$bundle"; done
+tests "keyboard without Full Access" xcode test-without-building -destination "id=$simulator" -only-testing $without
+
+# With a home button, iOS draws no globe key, so the keyboard has its own.
+step "new small simulator" new_simulator iPhone-SE-3rd-generation
+tests "leaving on a small iPhone" xcode test-without-building -destination "id=$simulator" \
+  -only-testing UITests/KeyboardTests/testLeavingTheKeyboardReleasesTheMicrophone
 echo "All tests passed."

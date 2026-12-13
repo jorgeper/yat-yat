@@ -176,11 +176,13 @@ final class WebMicrophone: NSObject, Microphone {
     onEvent?(recording.number, event)
   }
 
+  /// Without them the page closes the microphone. So it never stays open for long when the keyboard is gone, even if
+  /// iOS has not told anybody.
   private func sendSignsOfLife() {
     signsOfLife?.cancel()
     signsOfLife = Task { [weak self] in
       while !Task.isCancelled {
-        self?.run("signOfLife()")
+        if self?.web?.isOnScreen == true { self?.run("signOfLife()") }
         try? await Task.sleep(for: Timing.signOfLife)
       }
     }

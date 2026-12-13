@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Fetches the events of app and keyboard from the connected iPhone, and answers the questions in the design document
+that they can answer.
+
+usage: script/events [--folder <folder with event files>]
+"""
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NEEDED_MEMORY = 131  # MB, for the speech model. See Q3 in the design
+
+
+def fetch():
+    phone = subprocess.run([ROOT / "script/iphone"], stdout=subprocess.PIPE, text=True)
+    if phone.returncode:
+        sys.exit(phone.returncode)
+    app = ROOT / "build/derived/Build/Products/Release-iphoneos/YatYat.app/Info.plist"
+    if not app.exists():
+        sys.exit("error: run script/device first. It builds and installs the app whose events this fetches.")
+    folder = ROOT / "build/events" / time.strftime("%Y-%m-%d %H.%M.%S")
+    folder.mkdir(parents=True)
+    copied = subprocess.run(
+        ["xcrun", "devicectl", "device", "copy", "from", "--quiet", "--device", phone.stdout.strip(),
+         "--domain-type", "appGroupDataContainer", "--domain-identifier", plistlib.loads(app.read_bytes())["SharedFolder"],
+         "--source", "events", "--destination", folder],
+        env={"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", **os.environ})
+    if copied.returncode:
+        shutil.rmtree(folder)
+        sys.exit("error: the iPhone gave no events. Is it unlocked, and was the app opened?")
+    return folder
+
+
+def read(folder, process):
+    """The events of one process, oldest first. Skips what is unreadable, such as a line that did not fit on a full phone."""
+    events = []
+    for name in (f"{process}.old.jsonl", f"{process}.jsonl"):
+        for file in pathlib.Path(folder).rglob(name):
+            for line in file.read_bytes().splitlines():
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    print(f"error: unreadable line in {file}: {line[:80]!r}", file=sys.stderr)
+    return events
+
+
+def can_it_hear(events):
+    first = [e["ms"] for e in events if e["event"] == "mic.first_sound"][-10:]
+    failed = [e["reason"] for e in events if e["event"] == "mic.failed"]
+    answer = f"first sound after {', '.join(f'{ms:.0f}' for ms in first) or 'never any'} ms"
+    if first:
+        answer += f". {sum(ms <= 1200 for ms in first)} of the last {len(first)} within 1,200 ms"
+    tries = sum(e["event"] == "mic.retry" for e in events)
+    return answer + f". Second tries: {tries}. Failed: {', '.join(failed) or 'none'}"
+
+
+def is_there_enough_memory(events):
+    starts = [e for e in events if e["event"] == "process.start"]
+    if not starts:
+        return "the keyboard has not started yet"
+    limit = starts[-1].get("limit_mb")
+    return f"limit {limit:.0f} MB, needed {NEEDED_MEMORY}" if limit else "no limit known, as in a simulator"
+
+
+folder = sys.argv[2] if sys.argv[1:2] == ["--folder"] else fetch()
+keyboard = read(folder, "keyboard")
+if not keyboard:
+    sys.exit(f"error: no events of the keyboard in {folder}. Was it used, and does it have Full Access?")
+start = next((e for e in reversed(keyboard) if e["event"] == "process.start"), {})
+print(f"{start.get('device')}, {start.get('system')}, build {start.get('build')}, {len(keyboard)} events in {folder}")
+print("Q2 Does the keyboard hear?", can_it_hear(keyboard))
+print("Q3 Is there enough memory?", is_there_enough_memory(keyboard))
