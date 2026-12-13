@@ -2,7 +2,7 @@ import XCTest
 
 /// What the tests of the keyboard have in common.
 ///
-/// `EVENTS` is the folder where the keyboard writes its events. script/test passes it.
+/// `SHARED` is the folder that app and keyboard share. script/test passes it.
 @MainActor
 class KeyboardTestCase: XCTestCase {
   let app = XCUIApplication()
@@ -32,8 +32,9 @@ class KeyboardTestCase: XCTestCase {
     XCTAssertTrue(field.waitForExistence(timeout: 20), "no text field")
     field.tap()
     let microphone = host.buttons["microphone"]
-    // iOS shows the keyboard that was used last, so an earlier test can have left Apple's.
-    if !microphone.waitForExistence(timeout: 15) { host.buttons["Next keyboard"].tap() }
+    // iOS shows the keyboard that was used last, so an earlier test can have left Apple's. When ours has been ended, iOS
+    // sometimes drops the new one at the first try.
+    for _ in 0..<5 where !microphone.waitForExistence(timeout: 5) { host.buttons["Next keyboard"].tap() }
     XCTAssertTrue(microphone.waitForExistence(timeout: 15), "our keyboard does not appear")
   }
 
@@ -59,15 +60,36 @@ class KeyboardTestCase: XCTestCase {
     var loudest: Double?
     var words: Int?
     var field_known: Bool?
+    var process: Int32?
+    var endings: Int?
   }
 
-  func events() throws -> [Event] {
+  nonisolated func events() throws -> [Event] {
     try eventText().split(separator: "\n").map { try JSONDecoder().decode(Event.self, from: Data($0.utf8)) }
   }
 
-  func eventText() throws -> String {
-    let folder = try XCTUnwrap(ProcessInfo.processInfo.environment["EVENTS"], "run the tests with script/test")
-    return (try? String(contentsOfFile: folder + "/keyboard.jsonl", encoding: .utf8)) ?? ""
+  nonisolated func eventText() throws -> String {
+    (try? String(contentsOf: folder("events").appending(path: "keyboard.jsonl"), encoding: .utf8)) ?? ""
+  }
+
+  /// The newest process of the keyboard.
+  nonisolated func currentProcess() throws -> pid_t? { try events().last { $0.event == "process.start" }?.process }
+
+  /// Ends a process of the keyboard, as iOS does when it needs memory. If it is gone, its number can belong to any
+  /// other program of this Mac by now, so the name has to be right, too.
+  nonisolated func endProcess(_ process: pid_t?) {
+    guard let process else { return }
+    var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, process]
+    var found = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&query, 4, &found, &size, nil, 0) == 0, size > 0 else { return }
+    let name = withUnsafeBytes(of: found.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+    if name == "Keyboard" { kill(process, SIGKILL) }
+  }
+
+  /// One of the folders that app and keyboard share. A test in the simulator can reach all files of this Mac.
+  nonisolated func folder(_ name: String) throws -> URL {
+    let shared = try XCTUnwrap(ProcessInfo.processInfo.environment["SHARED"], "run the tests with script/test")
+    return URL(filePath: shared).appending(path: name)
   }
 
   /// The keyboard writes an event a moment after the screen has changed. Returns all events after the first `count`.

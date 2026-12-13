@@ -8,8 +8,9 @@ final class KeyboardTests: KeyboardTestCase {
     let frame = keyboard.frame
     let button = keyboard.buttons["microphone"].frame
     XCTAssertGreaterThan(button.width * button.height, frame.width * frame.height / 3)
-    for key in ["delete", "microphone", "return"] { XCTAssertTrue(keyboard.buttons[key].isHittable, key) }
-    XCTAssertEqual(keyboard.buttons.count, 3, "a key nobody asked for")
+    waitForStatus("The speech model does not work: it is missing.", in: app)
+    for key in ["delete", "microphone", "return", "try again"] { XCTAssertTrue(keyboard.buttons[key].isHittable, key) }
+    XCTAssertEqual(keyboard.buttons.count, 4, "a key nobody asked for")
 
     app.buttons["microphone"].tap()
     waitForButton("Listening", in: app)

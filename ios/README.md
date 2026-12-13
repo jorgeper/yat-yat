@@ -5,8 +5,8 @@ again, and the text is in the field. Speech recognition is NVIDIA's Parakeet mod
 downloading the model once, nothing uses the network.
 
 **State:** it works in the iOS simulator: a recorded sentence that is played to the keyboard in Apple's Messages ends up
-in the message. It has not run on a real iPhone yet. If iOS ends the keyboard while it works, for example because it
-needs the memory, the words of that dictation are lost. That comes next.
+in the message. If iOS ends the keyboard in the middle of it, the next keyboard offers the words. It has not run on a
+real iPhone yet.
 
 The plan, what iOS allows, and the reasons are in
 [the design document](docs/design/2026-12-13-offline-dictation-keyboard.md).
@@ -28,7 +28,7 @@ script/test
 
 This builds everything, measures the speech model, makes a new simulator, switches the keyboard on in it, dictates a
 recorded sentence into Apple's Messages, and deletes the simulator. A second, small one has a home button. All of it
-takes about nine minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
+takes 12 to 15 minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
 
 ## Measure the speech model
 
@@ -65,10 +65,10 @@ script/events
 
 | Folder | What is in it |
 |---|---|
-| `Core` | Swift package for app, keyboard and Mac: speech model, the state of a dictation, events, settings, memory. Its tests run on the Mac |
+| `Core` | Swift package for app, keyboard and Mac: speech model, the state of a dictation, the journal that keeps what was said, events, settings, memory. Its tests run on the Mac |
 | `Keyboard` | The keyboard, and `Microphone.html`, the web page that records for it |
 | `App` | The app: setup steps and a field to try the keyboard |
-| `KeyboardTests` | Tests of the web page in the real WebKit |
+| `KeyboardTests` | Tests of the keyboard's parts in a simulator, such as the web page in the real WebKit |
 | `UITests` | Tests that use the keyboard as a person does |
 | `docs/design` | The design document |
 | `models.json` | Where the speech models come from, and the checksum of every file |

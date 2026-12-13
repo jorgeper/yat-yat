@@ -123,8 +123,10 @@ final class FakeReader: SpeechReader {
   private static let word = Sound.samples(0.2), gap = Sound.samples(0.4), longGap = Sound.samples(0.5)
 
   /// What goes wrong in the next reads, one after the other.
-  var failures: [Failure] = []
+  var failures: [Failure]
   private(set) var lengths: [Int] = []
+
+  init(failures: [Failure] = []) { self.failures = failures }
 
   static func text(words: Int) -> String { (1...words).map { "w\($0)" }.joined(separator: " ") }
 

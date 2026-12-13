@@ -14,6 +14,9 @@ public actor Recognizer {
     if reader == nil { reader = try autoreleasepool { try makeReader() } }
   }
 
+  /// The dictations stay, and go on after the next load.
+  public func unload() { reader = nil }
+
   /// Adds sound to a dictation and reads what it has so far. After an error, the sound is still there.
   public func preview(_ id: UUID, adding sound: [Float]) throws -> Transcript.Preview {
     transcripts[id, default: Transcript()].append(sound)

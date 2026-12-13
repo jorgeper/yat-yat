@@ -43,6 +43,7 @@ public final class DictationCenter {
   @ObservationIgnored private var lastSound = ContinuousClock.now
   /// What the running recording was like so far. Nil until its first sound.
   @ObservationIgnored private var summary: (seconds: Double, loudest: Float)?
+  @ObservationIgnored private var isCancelled = false
   @ObservationIgnored private var watch: Task<Void, Never>?
 
   public init(microphone: any Microphone, writer: Writer, events: Events, limits: Limits = Limits()) {
@@ -57,10 +58,17 @@ public final class DictationCenter {
   public func tap() {
     switch phase {
     case .ready, .refused: start()
-    case .starting: stop(because: "cancelled")
+    case .starting: cancel()
     case .listening, .interrupted: stop(because: "tap")
     case .stopping: break
     }
+  }
+
+  /// The operator does not want the text of this dictation.
+  public func cancel() {
+    guard isRecording, phase != .stopping else { return }
+    isCancelled = true
+    stop(because: "cancelled")
   }
 
   /// The keyboard left the screen. iOS takes the microphone away then, so the dictation ends here.
@@ -68,7 +76,7 @@ public final class DictationCenter {
     if isRecording, phase != .stopping { stop(because: "hidden") }
   }
 
-  private var isRecording: Bool {
+  public var isRecording: Bool {
     switch phase {
     case .starting, .listening, .interrupted, .stopping: true
     case .ready, .refused: false
@@ -77,9 +85,11 @@ public final class DictationCenter {
 
   private func start() {
     recording += 1
+    isCancelled = false
     asked = .now
     phase = .starting
     log("mic.start")
+    writer.begin(recording)
     microphone.start(recording)
   }
 
@@ -148,7 +158,7 @@ public final class DictationCenter {
   }
 
   private func end(_ phase: Phase) {
-    writer.end(recording)
+    if isCancelled { writer.cancel(recording) } else { writer.end(recording) }
     watch?.cancel()
     watch = nil
     summary = nil

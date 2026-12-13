@@ -101,12 +101,13 @@ def is_it_quick(texts):
 
 def is_it_stable(events):
     start = max((i for i, e in enumerate(events) if e["event"] == "process.start"), default=0)
+    endings = events[start].get("endings", 0)
     texts = [e for e in events[start:] if e["event"] == "text.ready"]
     failed = sum(e["event"] == "text.failed" for e in events[start:])
     answer = f"{len(texts)} dictations since the keyboard started the last time"
     if texts:
         answer += f", its memory went from {texts[0]['used_mb']:.0f} to {texts[-1]['used_mb']:.0f} MB"
-    return answer + f". Without a text because of an error: {failed}"
+    return answer + f". Without a text because of an error: {failed}. Before that start, iOS had ended it {endings:.0f} times in a row"
 
 
 def is_the_silence_level_right(texts):

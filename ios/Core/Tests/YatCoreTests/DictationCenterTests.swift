@@ -16,17 +16,19 @@ struct DictationCenterTests {
   private let microphone = FakeMicrophone()
   private let folder: SharedFolder
   private let events: Events
+  private let writer: Writer
   private let sound = MicrophoneEvent.sound([Float](repeating: 0.1, count: 480), rate: 48_000)
 
   init() {
     folder = SharedFolder(url: .temporaryDirectory.appending(path: UUID().uuidString))
     events = Events(process: "test", in: folder)
+    writer = Writer(events: events, journal: Journal(folder), modelGuard: ModelGuard(folder, system: ""))
   }
 
   private func makeCenter(quiet: Duration = .seconds(60), lost: Duration = .seconds(60), longest: Duration = .seconds(60)) -> DictationCenter {
     var limits = DictationCenter.Limits()
     (limits.quiet, limits.lost, limits.longest) = (quiet, lost, longest)
-    return DictationCenter(microphone: microphone, writer: Writer(events: events), events: events, limits: limits)
+    return DictationCenter(microphone: microphone, writer: writer, events: events, limits: limits)
   }
 
   @Test func aDictationFromTapToTap() throws {
@@ -57,10 +59,9 @@ struct DictationCenterTests {
 
   /// Also the silence between two words, which can be exact zeros.
   @Test func allSoundOfADictationBecomesText() async throws {
-    let writer = Writer(events: events)
-    let center = DictationCenter(microphone: microphone, writer: writer, events: events)
+    let center = makeCenter()
     var text: String?
-    writer.onText = { text = try? $1.get() }
+    writer.onEnd = { if case .text(_, let words) = $1 { text = words } }
     writer.load { FakeReader() }
     let sound = FakeReader.sound(words: 5).map { $0 < 0.01 ? 0 : $0 }
     center.tap()
@@ -134,6 +135,25 @@ struct DictationCenterTests {
     #expect(center.phase == .ready)
     #expect(try logged().filter { $0.event == "mic.closed" }.map { $0.seconds == 0 && $0.loudest == 0 } == [false, true])
     #expect(try stopReasons() == ["tap", "cancelled"])
+  }
+
+  @Test func aCancelledDictationHasNoTextButCanComeBack() throws {
+    let center = makeCenter()
+    center.cancel()
+    #expect(microphone.stopped.isEmpty)
+    for isCancelled in [true, false] {
+      center.tap()
+      #expect(!writer.canUndo, "the next dictation has begun")
+      microphone.send(sound)
+      if isCancelled { center.cancel() } else { center.tap() }
+      center.cancel()  // too late to change anything
+      microphone.send(.closed(reason: "stopped"))
+      #expect(center.phase == .ready)
+      #expect(writer.canUndo == isCancelled)
+      #expect(writer.isFinishing != isCancelled)
+    }
+    #expect(microphone.stopped == [1, 2])
+    #expect(try stopReasons() == ["cancelled", "tap"])
   }
 
   @Test func hidingTheKeyboardStopsTheRecording() throws {

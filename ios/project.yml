@@ -79,6 +79,8 @@ targets:
       - Keyboard/Delivery.swift
       - Keyboard/LiveText.swift
       - Keyboard/Microphone.html
+      - Keyboard/Status.swift
+      - Keyboard/StatusView.swift
       - Keyboard/ViewsOnScreen.swift
       - Keyboard/WebMicrophone.swift
     dependencies:

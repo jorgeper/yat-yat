@@ -191,7 +191,9 @@ The keyboard is as high as Apple's: 253 points on most iPhones. Its content sits
 | Text waiting | Microphone | Starts, and the text waits on | The text with "Insert" and "Discard" | Delete |
 | Refused | Grey | Opens the app | The reason, and what to do | Delete |
 
-Cancel ends the recording without inserting. Its sound stays for 30 s, and "Undo" turns it into a text after all.
+Cancel ends the recording without inserting. "Undo" turns it into a text after all, until the next dictation begins or the operator leaves the keyboard. Then its sound is deleted.
+
+An offer such as "Insert" ignores taps in its first 0.3 s. Otherwise the second tap of a quick finger would hit the offer that takes its place.
 
 Apple's own small microphone below the keyboard should go away when the keyboard sets `hasDictationKey` after it has appeared. Nobody has reported this from an iPhone, and nothing depends on it.
 
@@ -235,8 +237,8 @@ The model is Parakeet TDT 0.6B in Apple's Core ML format: four files for sound f
 iOS itself reports the memory it counts against the keyboard, what is left, and what lies on the Neural Engine outside the count. The limits follow hex and the known reasons for F6.
 
 - **Before loading:** a limit of at least 131 MB, 60 MB free, 3 GB of free storage, and a test that iOS's folder for prepared models can be written. If it cannot, the whole model would be charged to the keyboard. The simulator reports no memory limit, which counts as unknown and allows loading.
-- **After the first read:** at least 100 MB on the Neural Engine outside the count, and less than 60 MB more inside it. Otherwise the model is released. Right after loading, the first value can still be low.
-- **Before each read:** 26 MB free. Below that, previews stop. A memory warning releases the model after the current read.
+- **After the first read:** at least 100 MB on the Neural Engine outside the count, and less than 60 MB more inside it. Otherwise the model is released, and this process loads it again only after a tap on "Try again". Right after loading, the first value can still be low.
+- **Before each read:** 26 MB free. Below that, previews stop. A memory warning is only noted: the model lies outside the count (F5), so releasing it would free little.
 - **Endings.** The keyboard notes its phase in a small file: loading, or dictating. Hiding changes the note, so leaving the keyboard never counts. Each phase has its own counter. A finished load clears the first, a finished dictation clears both. Two endings in a row in one phase pause the main route and say why. It returns after a day, after an update of iOS or the app, or when the operator taps "Try again".
 
 ### Text
@@ -255,6 +257,7 @@ Every dictation has its own files in the shared folder, named by its ID. All fol
 | File | Written by | Meaning |
 |---|---|---|
 | `<id>.pcm` | The process that records | The sound, 32 KB per second. Appended while the operator speaks |
+| `<id>.cancelled` | The process that records | The same sound under another name, after a cancel. Nobody reads it. "Undo" gives it the old name back. If iOS ends the keyboard before it has deleted this, a later one does after an hour |
 | `<id>.json` | The process that reads the sound | The final text. Written once, as a new file that must not exist yet |
 | `<id>.claimed` | The keyboard, as a new file | This text is about to be inserted |
 | `<id>.done` | The keyboard | Inserted or discarded |
@@ -265,7 +268,7 @@ Every dictation has its own files in the shared folder, named by its ID. All fol
 - **After inserting,** in a later turn and still on screen, it marks the dictation as done. If R14 sends the operator back to Apple's keyboard, it does so right after the insertion. A claim without this mark is offered as "Insert again?".
 - **A tap on "Insert" or "Insert again"** is the operator's decision. It needs no claim.
 - **Waiting texts** are offered in every app, because the operator may have left the first one for good. Nothing goes in without a tap.
-- **Cleaning up.** App and keyboard delete everything older than seven days when they start, and the journal keeps at most 50 texts.
+- **Cleaning up.** App and keyboard delete everything older than seven days when they start, and the journal keeps at most 50 texts. Finished texts go first, then those that wait longest.
 
 ### Recording in the app
 
@@ -292,11 +295,11 @@ If the iPhone refuses the main route, wave W6 adds the remote control of option 
 | Microphone permission missing | The keyboard opens the app at that step |
 | iOS refuses the web page although the permission is there | The keyboard tries once more, then shows WebKit's own name for the reason |
 | Model missing or damaged | The keyboard says so and opens the app |
-| The phone locks, or the keyboard hides while recording | The recording stops. What was said until then is kept, and its text is offered next time, with the time at which it stopped |
-| iOS ends the keyboard | The next process reads the sound file and offers the text |
+| The phone locks, or the keyboard hides while recording | The recording stops. What was said until then is kept, and its text is offered next time |
+| iOS ends the keyboard | iOS shows Apple's keyboard instead. In the simulator, one tap on the globe brings ours back, sometimes a second one. The next process reads the sound file and offers the text |
 | iOS has deleted the prepared copy of the model | It is prepared again, with the same message as after an install |
-| A read throws an error twice | The sound is kept and the keyboard offers "Try again" |
-| Nothing was heard | The keyboard says "Nothing heard" and offers to read the sound anyway |
+| A read throws an error twice | The sound is kept. Every keyboard reads it again by itself, at most three times, and offers the text |
+| Nothing was heard | The keyboard says "Nothing heard" |
 | The web process ends | Before the first sound, the keyboard tries once more with a new page. Later, the dictation ends with the sound so far, and a new page is loaded |
 | A dictation reaches 10 minutes | It ends as if the operator had tapped |
 | Lockdown Mode | The page reports that recording does not exist. The keyboard offers the app |
@@ -340,10 +343,11 @@ Tests that need the model use files in an ignored folder on this Mac. They fail,
 | R3, R12 | All 2,620 LibriSpeech clips: at most 2.3 % word errors. The 44 long recordings: at most 2.0 %. No empty text. Generated German sentences: at most 3 of 58 words wrong, measured 2. The required check takes every tenth recording and allows 2.5 %, because a sample is less exact | Mac |
 | R4 | Replay second by second: at most 0.2 % of reads lose more than a fifth of the shown words, measured 0 of 3,178. At most 0.5 % of settled words change, measured 0.03 %. In the simulator, a 10 s recording shows at least three different texts, and the last equals the inserted one | Mac, simulator |
 | R5 | Table of texts around the cursor and expected results | Unit |
-| R6 | End the keyboard while it records, while the model loads and while it reads. Hide it between stop and text. Change the field before the text is ready. Each time the text is offered once and not inserted by itself | Simulator |
-| R6 | Two readers of one sound store one text. A claim without "done" is offered again. Files older than seven days go away | Unit |
+| R6 | End the keyboard while it records and while it reads. Hide it between stop and text. Change the field before the text is ready. Each time the text is offered once and not inserted by itself | Simulator |
+| R6 | A keyboard that ends before its model is loaded leaves the sound to the next one. Two readers of one sound store one text. A claim without "done" is offered again. Files older than seven days go away | Unit |
 | R7 | A local server that breaks off, sends wrong bytes or a wrong size. A resumed download asks only for the missing part. A model copied in by script loads | Unit, simulator |
 | R8 | Two endings while dictating pause the route; leaving twice while loading does not; a finished load does not clear endings while dictating. Each limit one step above and below | Unit |
+| R8 | iOS ends the keyboard twice while it loads: it pauses, and "Try again" brings it back. Ending it while another keyboard is in use does not count | Simulator |
 | R9 | Text recorded in the app is offered and inserted by the keyboard. With W6: the same test as for R5, started by the keyboard | Simulator |
 | R10 | One script on a newly created simulator, as a required check on every pull request | Mac |
 | R11 | Unsigned iPhone build and a check of its settings. On the phone, the questions below | Mac, then iPhone |

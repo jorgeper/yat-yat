@@ -44,7 +44,7 @@ new_simulator() {
     simulator=$(script/simulator "yatyat-test-$$" "$app" "$1") &&
     app_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist") &&
     shared=$(xcrun simctl get_app_container "$simulator" "$app_id" groups | awk '{print $2}') &&
-    export TEST_RUNNER_EVENTS=$shared/events
+    export TEST_RUNNER_SHARED=$shared
 }
 
 # A recorded sentence takes the place of the microphone. The keyboard reads it when it starts, and installing the app

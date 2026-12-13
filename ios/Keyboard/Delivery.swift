@@ -1,8 +1,8 @@
 import UIKit
 import YatCore
 
-/// Brings finished texts into the text field. When the operator has gone somewhere else meanwhile, a text waits until
-/// they say where it belongs.
+/// Brings finished texts into the text field. When the operator has gone somewhere else meanwhile, a text waits in the
+/// journal until they say where it belongs.
 @MainActor
 @Observable
 final class Delivery {
@@ -14,8 +14,8 @@ final class Delivery {
 
   /// What became of the last dictation. Nil while a new one runs, and after the operator has left.
   private(set) var last: Outcome?
-  /// Texts without a place, oldest first.
-  private(set) var waiting: [String] = []
+  /// Texts that need a tap, oldest first.
+  private(set) var waiting: [Journal.Entry] = []
 
   /// Where the cursor was when a dictation began.
   private struct Place: Equatable {
@@ -25,14 +25,16 @@ final class Delivery {
   }
 
   @ObservationIgnored private let events: Events
+  @ObservationIgnored private let journal: Journal
   @ObservationIgnored private let controller: () -> UIInputViewController?
   @ObservationIgnored private var places: [Int: Place] = [:]
   /// Goes up whenever the operator leaves the keyboard.
   @ObservationIgnored private var visit = 0
 
   /// `controller` is the keyboard view in use, or nil.
-  init(events: Events, controller: @escaping () -> UIInputViewController?) {
+  init(events: Events, journal: Journal, controller: @escaping () -> UIInputViewController?) {
     self.events = events
+    self.journal = journal
     self.controller = controller
   }
 
@@ -46,27 +48,67 @@ final class Delivery {
     last = nil  // the next app has nothing to do with this text
   }
 
-  func finished(_ dictation: Int, _ text: Result<String, any Error>) {
+  func ended(_ dictation: Int, _ outcome: Writer.Outcome) {
     let place = places.removeValue(forKey: dictation)
-    switch text {
-    case .success(""):
-      if place?.visit == visit { last = .nothingHeard }
-    case .success(let text):
-      let isSamePlace = place != nil && place == here
-      events.log(isSamePlace ? "text.inserted" : "text.waits", [
+    switch outcome {
+    case .text(let id, let text):
+      let isInserted = place != nil && place == here && journal.claim(id)
+      events.log(isInserted ? "text.inserted" : "text.waits", [
         "recording": .number(Double(dictation)), "field_known": .flag(place?.field != nil),
       ])
-      if isSamePlace { insert(text) } else { waiting.append(text) }
-    case .failure(let error):
+      if isInserted { return insert(text, of: id) }
+    case .nothingHeard:
+      if place?.visit == visit { last = .nothingHeard }
+    case .dropped:
+      break
+    case .failed(let error):
       last = .failed("\(error)")
+    }
+    refresh()
+  }
+
+  /// iOS drops a text without an error while it takes the keyboard away. So this one counts as inserted only when the
+  /// keyboard is still there a moment later. Otherwise it is offered again.
+  private func insert(_ text: String, of id: UUID) {
+    insert(text)
+    let visit = visit
+    Task {
+      if controller() != nil, visit == self.visit { journal.finish(id) }
+      refresh()
     }
   }
 
-  /// The operator has decided that the oldest text belongs here.
-  func insertWaiting() {
-    guard !waiting.isEmpty, controller() != nil else { return }
-    insert(waiting.removeFirst())
+  /// Texts of other processes wait in the same journal, and nobody tells this one.
+  func refresh() {
+    let texts = journal.waiting()
+    if texts != waiting { waiting = texts }
   }
+
+  // MARK: What the operator decides
+
+  /// The oldest text that waits belongs here. If none waits, the last one is wanted once more.
+  func insert() {
+    guard controller() != nil else { return }
+    let offered = waiting.first
+    refresh()
+    guard waiting.first == offered else { return }  // another keyboard was quicker, and now the operator can see that
+    if let text = offered {
+      waiting.removeFirst()
+      _ = journal.claim(text.id)  // if iOS ends the keyboard now, the text may have arrived already
+      insert(text.text, of: text.id)
+    } else if case .inserted(let text) = last {
+      insert(text)
+    }
+  }
+
+  /// Nobody needs the oldest text that waits.
+  func discard() {
+    guard let text = waiting.first else { return }
+    journal.finish(text.id)
+    refresh()
+  }
+
+  // MARK: The text field
 
   private var here: Place? {
     guard let proxy = controller()?.textDocumentProxy else { return nil }

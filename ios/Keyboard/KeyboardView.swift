@@ -4,10 +4,11 @@ import YatCore
 /// What the operator sees: text on top, and below it the big button between delete and return.
 final class KeyboardView: UIView {
   private let process: KeyboardProcess
-  private let text = LiveText()
-  private let insert = KeyboardView.key("text.insert", label: "Insert")
+  private let status: StatusView
   private let microphone = MicrophoneButton()
+  /// While the keyboard records, `cancel` takes the place of `delete`.
   private let delete = KeyboardView.key("delete.left", label: "Delete")
+  private let cancel = KeyboardView.key("xmark", label: "Cancel")
   private let newline = KeyboardView.key("return", label: "Return")
   private let left: UIStackView
   private let touch = UIImpactFeedbackGenerator(style: .medium)
@@ -15,19 +16,19 @@ final class KeyboardView: UIView {
   private var clock: Task<Void, Never>?
 
   init(
-    process: KeyboardProcess, onTap: @escaping () -> Void, onInsert: @escaping () -> Void,
-    onDelete: @escaping @MainActor () -> Void, onReturn: @escaping () -> Void
+    process: KeyboardProcess, onTap: @escaping () -> Void, onDelete: @escaping @MainActor () -> Void,
+    onReturn: @escaping () -> Void
   ) {
     self.process = process
-    left = UIStackView(arrangedSubviews: [delete])
+    status = StatusView(onChoose: process.chose)
+    left = UIStackView(arrangedSubviews: [delete, cancel])
     super.init(frame: .zero)
 
     accessibilityIdentifier = "keyboard"
     backgroundColor = .black.withAlphaComponent(0.001)  // iOS drops touches that land on nothing drawn
-    text.accessibilityIdentifier = "status"
-    insert.addAction(UIAction { _ in onInsert() }, for: .touchUpInside)
     // On touch-down: a dictation should not lose the time a finger needs to lift.
     microphone.addAction(UIAction { _ in onTap() }, for: .touchDown)
+    cancel.addAction(UIAction { _ in process.center.cancel() }, for: .touchUpInside)
     newline.addAction(UIAction { _ in onReturn() }, for: .touchUpInside)
     repeatWhileHeld(delete, onDelete)
 
@@ -36,9 +37,7 @@ final class KeyboardView: UIView {
     left.spacing = 8
     let keys = UIStackView(arrangedSubviews: [left, microphone, newline])
     keys.spacing = 8
-    let top = UIStackView(arrangedSubviews: [text, insert])
-    top.spacing = 8
-    let stack = UIStackView(arrangedSubviews: [top, keys])
+    let stack = UIStackView(arrangedSubviews: [status, keys])
     stack.axis = .vertical
     stack.spacing = 8
     stack.translatesAutoresizingMaskIntoConstraints = false
@@ -49,7 +48,6 @@ final class KeyboardView: UIView {
       stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
       keys.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.54),
-      insert.widthAnchor.constraint(equalToConstant: 64),
       left.widthAnchor.constraint(equalToConstant: 52),
       newline.widthAnchor.constraint(equalToConstant: 52),
     ])
@@ -68,8 +66,9 @@ final class KeyboardView: UIView {
     super.updateProperties()
     let dictation = process.center
     microphone.show(dictation.phase, level: dictation.level, since: dictation.listeningSince)
-    text.text = Self.styled(StatusText.text(for: dictation, process.writer, process.delivery))
-    insert.isHidden = process.delivery.waiting.isEmpty || dictation.phase != .ready || process.writer.isFinishing
+    cancel.isHidden = !dictation.isRecording
+    delete.isHidden = dictation.isRecording
+    status.show(.now(dictation, process.writer, process.delivery))
 
     let isListening = dictation.phase == .listening
     if isListening, !wasListening { touch.impactOccurred() }
@@ -81,15 +80,6 @@ final class KeyboardView: UIView {
       try? await Task.sleep(for: .seconds(1))
       if !Task.isCancelled { self?.setNeedsUpdateProperties() }
     }
-  }
-
-  private static func styled(_ preview: Transcript.Preview) -> NSAttributedString {
-    let result = NSMutableAttributedString()
-    for (text, color) in [(preview.settled, UIColor.label), (preview.tentative, .secondaryLabel)] where !text.isEmpty {
-      if result.length > 0 { result.append(NSAttributedString(string: " ")) }
-      result.append(NSAttributedString(string: text, attributes: [.font: UIFont.systemFont(ofSize: 20), .foregroundColor: color]))
-    }
-    return result
   }
 
   private func repeatWhileHeld(_ button: UIButton, _ action: @escaping @MainActor () -> Void) {

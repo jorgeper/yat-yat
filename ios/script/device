@@ -18,8 +18,10 @@ fi
 mkdir -p build
 xcodegen --quiet
 echo "Building and signing. The first time, this registers app, keyboard, shared folder and iPhone with Apple."
+# The build number is new each time: what the keyboard has learned about the speech model counts only for one build.
 if ! xcodebuild build -quiet -project YatYat.xcodeproj -scheme YatYat -configuration Release -destination "id=$phone" \
-  -derivedDataPath build/derived -allowProvisioningUpdates -allowProvisioningDeviceRegistration > build/device.log 2>&1; then
+  -derivedDataPath build/derived -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+  CURRENT_PROJECT_VERSION="$(date +%s)" > build/device.log 2>&1; then
   grep "error:" build/device.log | sort -u >&2 || true
   echo "Everything is in $PWD/build/device.log" >&2
   exit 1
