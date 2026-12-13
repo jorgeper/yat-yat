@@ -1,10 +1,11 @@
 #!/bin/bash
-# Builds the app, signs it with your Apple account and installs it on the connected iPhone.
+# Builds the app, signs it with your Apple account, installs it on the connected iPhone and copies the speech model there.
 # The first time, Xcode registers the app, the keyboard, their shared folder and the iPhone with Apple, under your
 # account, and makes a signing certificate if there is none.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+if [ ! -e Models/v3/vocabulary.json ]; then echo "The speech model is missing. script/fetch gets it." >&2; exit 1; fi
 phone=$(script/iphone)
 
 if [ ! -f local.xcconfig ]; then
@@ -26,6 +27,23 @@ fi
 app=build/derived/Build/Products/Release-iphoneos/YatYat.app
 xcrun devicectl device install app --quiet --device "$phone" "$app"
 
+shared=(--device "$phone" --domain-type appGroupDataContainer --domain-identifier "$(plutil -extract SharedFolder raw "$app/Info.plist")")
+model_is_there() {
+  xcrun devicectl device info files "${shared[@]}" --subdirectory models/v3 --no-recurse 2> /dev/null | grep -F vocabulary.json > /dev/null
+}
+echo "Copying the speech model, 600 MB. Files that are there already are skipped."
+# Apple does not say whether a folder becomes the destination or goes into it, so this tries both.
+arrived=no
+for destination in models/v3 models; do
+  if xcrun devicectl device copy to --quiet "${shared[@]}" --source Models/v3 --destination "$destination" && model_is_there; then
+    arrived=yes; break
+  fi
+done
+if [ $arrived = no ]; then
+  echo "The app is installed, but the speech model did not arrive. Unlock the iPhone, open YatYat once and run this again." >&2
+  exit 1
+fi
+
 expires=$(security cms -D -i "$app/embedded.mobileprovision" | plutil -extract ExpirationDate raw -)
 cat <<END
 Installed. The signature is valid until $expires. After that, run this again.
@@ -33,5 +51,6 @@ Installed. The signature is valid until $expires. After that, run this again.
 On the iPhone:
 1. Open YatYat. If iOS refuses, trust the developer first: Settings, General, VPN & Device Management.
 2. Allow the microphone, then follow the steps in the app.
-3. Dictate in Notes, then run script/events on this Mac.
+3. Dictate in Notes. The first time, the speech model needs a few minutes to get ready.
+4. Run script/events on this Mac.
 END

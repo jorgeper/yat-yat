@@ -74,7 +74,13 @@ targets:
     type: bundle.unit-test
     platform: iOS
     # iOS cannot load a keyboard into a test, so the tests run inside the app with the files they need.
-    sources: [KeyboardTests, Keyboard/WebMicrophone.swift, Keyboard/Microphone.html, Keyboard/ViewsOnScreen.swift]
+    sources:
+      - KeyboardTests
+      - Keyboard/Delivery.swift
+      - Keyboard/LiveText.swift
+      - Keyboard/Microphone.html
+      - Keyboard/ViewsOnScreen.swift
+      - Keyboard/WebMicrophone.swift
     dependencies:
       - target: YatYat
       - {package: Core, product: YatCore}

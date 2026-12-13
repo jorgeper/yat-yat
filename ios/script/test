@@ -47,6 +47,18 @@ new_simulator() {
     export TEST_RUNNER_EVENTS=$shared/events
 }
 
+# A recorded sentence takes the place of the microphone. The keyboard reads it when it starts, and installing the app
+# again ends the one that runs.
+prepare_dictation() {
+  local sentence=1284-1180-0001
+  mkdir -p "$shared/test" "$shared/models" &&
+    cp "Recordings/LibriSpeech/test-clean/1284/1180/$sentence.flac" "$shared/test/speech" &&
+    cp -cR Models/v3 "$shared/models/v3" &&
+    xcrun simctl install "$simulator" "$app" &&
+    TEST_RUNNER_SPEECH=$(grep "$sentence" Recordings/clips.tsv | cut -f2) &&
+    export TEST_RUNNER_SPEECH
+}
+
 # Apple's tool lists simulators and iPhones in the same way.
 find_simulator() {
   local found
@@ -60,9 +72,11 @@ step "iPhone build" script/check-iphone-build
 step "simulator build" xcode build-for-testing -destination "generic/platform=iOS Simulator" ARCHS=arm64
 step "new simulator" new_simulator iPhone-18-Pro
 step "device list" find_simulator
-without=UITests/NoFullAccessTests
+without=UITests/NoFullAccessTests dictation=UITests/DictationTests
 tests "web microphone" xcode test-without-building -destination "id=$simulator" -only-testing KeyboardTests
-tests "keyboard" xcode test-without-building -destination "id=$simulator" -only-testing UITests -skip-testing $without
+tests "keyboard" xcode test-without-building -destination "id=$simulator" -only-testing UITests -skip-testing $without -skip-testing $dictation
+step "speech model and recording" prepare_dictation
+tests "dictation" xcode test-without-building -destination "id=$simulator" -only-testing $dictation
 step "events" script/events --folder "$shared/events"
 for bundle in "$app_id" "$app_id.keyboard"; do xcrun simctl privacy "$simulator" revoke kTCCServiceKeyboardNetwork "$bundle"; done
 tests "keyboard without Full Access" xcode test-without-building -destination "id=$simulator" -only-testing $without

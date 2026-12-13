@@ -50,6 +50,16 @@ final class ViewsOnScreenTests {
     #expect(views.current === second)
   }
 
+  /// As when the operator goes to the Home Screen and comes back.
+  @Test func leavesAlthoughIOSFreezesTheKeyboard() async throws {
+    hide(show())
+    usleep(600_000)  // nothing else runs meanwhile
+    _ = show()
+    #expect(timesLeft == 1)
+    try await Task.sleep(for: .seconds(0.8))
+    #expect(timesLeft == 1)
+  }
+
   @Test func leavesAlthoughIOSForgotToReportAnOlderView() async throws {
     let forgotten = show()
     let newer = show()

@@ -16,8 +16,12 @@ final class ViewsOnScreen {
   var onChange: (UIInputViewController) -> Void = { _ in }
   var onLeave: () -> Void = {}
 
+  /// iOS replaces a controller by hiding the old one first. Only after this time without one, the operator has left.
+  private static let replacing = Duration.seconds(0.5)
+
   private var controllers: [UIInputViewController] = []
-  private var leaving: Task<Void, Never>?
+  /// When the last view went away. Nil while there is one, and when the operator has left.
+  private var emptySince: ContinuousClock.Instant?
 
   init() {
     NotificationCenter.default.addObserver(
@@ -27,7 +31,8 @@ final class ViewsOnScreen {
   var current: UIInputViewController? { controllers.last }
 
   func appeared(_ controller: UIInputViewController) {
-    leaving?.cancel()
+    leaveWhenDue()
+    emptySince = nil
     controllers.removeAll { $0 === controller || $0.viewIfLoaded?.isOnScreen != true }
     controllers.append(controller)
     onChange(controller)
@@ -42,11 +47,18 @@ final class ViewsOnScreen {
     controllers.removeAll { $0 === controller || $0.viewIfLoaded?.isOnScreen != true }
     guard current !== last else { return }
     if let current { return onChange(current) }
-    // iOS replaces a controller by hiding the old one first. That is not leaving.
-    leaving = Task {
-      try? await Task.sleep(for: .seconds(0.5))
-      if !Task.isCancelled { onLeave() }
+    emptySince = .now
+    Task {
+      try? await Task.sleep(for: Self.replacing)
+      leaveWhenDue()
     }
+  }
+
+  /// `appeared` asks, too, because iOS can freeze the keyboard before the time is over.
+  private func leaveWhenDue() {
+    guard let emptySince, ContinuousClock.now - emptySince >= Self.replacing else { return }
+    self.emptySince = nil
+    onLeave()
   }
 }
 

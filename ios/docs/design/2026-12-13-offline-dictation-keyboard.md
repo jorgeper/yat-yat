@@ -309,7 +309,7 @@ There is nothing to migrate. The work ships in waves of one component each, abou
 |---|---|---|
 | W1 | In three pull requests (core library, web microphone, keyboard): project, test command, and a keyboard with the big button and the web microphone that shows sound level, time to first sound and memory. Scripts that install it on an iPhone and fetch its events | Tests pass three times in a row, each on a newly created simulator, and the keyboard reports Full Access there. The iPhone build compiles unsigned, and a script finds every needed setting in it |
 | W2 | Speech model in the core library, windows, command-line tool | Word errors, live text and memory within the limits in the test table |
-| W3 | Dictation in the keyboard: live text, insertion, journal, memory guard. This is the proof of concept | The end-to-end test passes in Apple's Messages. If the iPhone is connected by then, Q1 to Q3 are answered first |
+| W3 | In two pull requests. First dictation in the keyboard with live text and insertion, which is the proof of concept. Then what keeps words safe when iOS ends the keyboard: journal, memory guard, cancel and undo | The end-to-end test passes in Apple's Messages. If the iPhone is connected by then, Q1 to Q3 are answered first |
 | W4 | App: setup steps, model download, model choice, recording, diagnostics | Download, damage and resume tests pass |
 | W5 | Daily use: R14, music, long and repeated dictations, other host apps | The R13 and R14 tests pass |
 | W6 | Remote control of the app (option B). Built when the iPhone refuses the main route, or when time remains | End-to-end test of this route passes |
@@ -361,14 +361,14 @@ The order is the order of the morning. Every answer is in the events, or is coun
 | Q1 | Can the team sign it? | The install script ends without an error and prints the expiry date | Apple's error text decides |
 | Q2 | Does the keyboard hear? Ten taps in Notes with the app closed, each after the keyboard has been open for 3 s | `mic.first_sound` within 1,200 ms of the touch, at the first attempt, in at least 9 | Slower but always there: usable. `mic.failed`: record in the app, then build W6 |
 | Q3 | Is there enough memory? | `process.start` with `limit_mb` of 131 or more | Install once with Apple's entitlement for a higher memory limit, which nobody has reported on in a keyboard. Then record in the app and build W6, which fits every phone |
-| Q4 | Does the model stay outside the keyboard's memory? | `model.checked` after the first read with `neural_mb` of 100 or more and `added_mb` under 60. In ten dictations, `peak_mb` stays 40 below the limit | Try Ultra, then iDiktat on the same phone to see whose fault it is, then W6 |
+| Q4 | Does the model stay outside the keyboard's memory? | `text.ready` with `neural_engine_mb` of 100 or more, and `used_mb` less than 60 above that of `process.start`. In ten dictations, `peak_mb` stays 40 below the limit | Try Ultra, then iDiktat on the same phone to see whose fault it is, then W6 |
 | Q5 | Is the prepared copy used? End the keyboard, open it again | `model.loaded` with `ms` under 2,000 | Up to 10 s is usable, because recording works meanwhile |
-| Q6 | Is it quick? One dictation of 10 s and one of 60 s | `dictation.finished` with `final_ms` under 700 and `preview_gap_max_ms` under 2,000 | Preview only every 2 s, or Apple's recognizer for the preview |
-| Q7 | Is it stable? Twenty dictations with ten app switches | One `process.start`. `peak_mb` of the twentieth at most 10 above the tenth | Find the leak first |
+| Q6 | Is it quick? One dictation of 10 s and one of 60 s | `text.ready` with `ms` under 700 and `slowest_read_ms` under 2,000 | Preview only every 2 s, or Apple's recognizer for the preview |
+| Q7 | Is it stable? Twenty dictations with ten app switches | One `process.start`. `used_mb` of the twentieth at most 10 above the tenth | Find the leak first |
 | Q8 | Do words survive? Hide the keyboard right after speaking, and lock the phone while speaking | The text is offered afterwards. Within 5 s of hiding, the orange dot in the status bar is gone | Read the sound in the app. Dot stays: close the page already when the keyboard hides |
-| Q9 | Is the silence level right? Three silent taps, three quiet words | `dictation.finished` with `skipped` for all three silent ones and for no word | Choose the level from the logged `loudest` |
+| Q9 | Is the silence level right? Three silent taps, three quiet words | `text.ready` with 0 `words` for all three silent ones, and with 1 or more for every word | Choose the level from the logged `loudest_level` |
 | Q10 | Does the text arrive in the apps the operator uses? One dictation in each of five apps, one of them in Airplane Mode, one with AirPods if the operator uses them | The text is there once, five times out of five | Note the app |
-| Q11 | Does a long dictation work? Speak for 5 minutes without touching the screen, with music playing before | `dictation.finished` of 300 s. The music is back within 5 s | Ended by the lock: change Auto-Lock. No music: start it by hand |
+| Q11 | Does a long dictation work? Speak for 5 minutes without touching the screen, with music playing before | `text.ready` with `sound_s` of 300. The music is back within 5 s | Ended by the lock: change Auto-Lock. No music: start it by hand |
 | Q12 | Do the two settings of R14 work? Ten dictations with both on | Ten times started by itself, ten times back on Apple's keyboard | Remove the Emoji keyboard from the list, else leave the setting off |
 
 ## Observability
@@ -376,7 +376,7 @@ The order is the order of the morning. Every answer is in the events, or is coun
 - **In the keyboard:** one line with the state and the reason when something is refused.
 - **In the app:** a diagnostics screen with the last value for each question above and recent errors.
 - **From the Mac:** a script copies the event files from a connected phone and prints the questions with the answers found.
-- **The events:** `process.start` with phone model, iOS build and memory; `mic.start`, `mic.first_sound`, `mic.closed`, `mic.failed`; `model.loaded`, `model.checked`, `model.refused`; `dictation.finished`, `dictation.offered`, `dictation.inserted`; `web.replaced`.
+- **The events:** `process.start` with phone model, iOS build and memory; `mic.start`, `mic.first_sound`, `mic.closed`, `mic.failed`; `model.loaded`, `model.failed`; `text.ready` with time, memory and the number of words, `text.failed`, `text.inserted`, `text.waits`; `web.replaced`.
 - **Never in the events:** sound, dictated text, or text from the host app. Sound and texts are only in the journal, for at most seven days. Apple's own crash reports hold neither.
 
 ## Risks and open questions

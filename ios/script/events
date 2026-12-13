@@ -68,6 +68,51 @@ def is_there_enough_memory(events):
     return f"limit {limit:.0f} MB, needed {NEEDED_MEMORY}" if limit else "no limit known, as in a simulator"
 
 
+def numbers(events, name):
+    return ", ".join(f"{e[name]:,.0f}" for e in events) or "none yet"
+
+
+def does_the_model_stay_outside(events):
+    place = max((i for i, e in enumerate(events) if e["event"] == "text.ready"), default=None)
+    if place is None:
+        return "no text yet"
+    text = events[place]
+    # The start of the keyboard that wrote this text. It can be missing, because old events are deleted.
+    start = next((e for e in reversed(events[:place]) if e["event"] == "process.start"), {})
+    answer = f"{text['neural_engine_mb']:.0f} MB on the Neural Engine, wanted 100 or more"
+    if start:
+        answer += f". The keyboard uses {text['used_mb'] - start['used_mb']:.0f} MB more than at its start, wanted under 60"
+    if "limit_mb" in start:
+        answer += f". At its peak, {start['limit_mb'] - text['peak_mb']:.0f} MB were left, wanted 40 or more"
+    return answer
+
+
+def is_the_prepared_copy_used(events):
+    loads = [e for e in events if e["event"] == "model.loaded"]
+    failed = [e["reason"] for e in events if e["event"] == "model.failed"]
+    answer = f"loaded in {numbers(loads[-5:], 'ms')} ms, wanted under 2,000 after the first time. Failed: {len(failed) or 'never'}"
+    return answer + (f", the last time because {failed[-1]}" if failed else "")
+
+
+def is_it_quick(texts):
+    return (f"text {numbers(texts, 'ms')} ms after the last sound, wanted under 700. "
+            f"Slowest live text {numbers(texts, 'slowest_read_ms')} ms, wanted under 2,000")
+
+
+def is_it_stable(events):
+    start = max((i for i, e in enumerate(events) if e["event"] == "process.start"), default=0)
+    texts = [e for e in events[start:] if e["event"] == "text.ready"]
+    failed = sum(e["event"] == "text.failed" for e in events[start:])
+    answer = f"{len(texts)} dictations since the keyboard started the last time"
+    if texts:
+        answer += f", its memory went from {texts[0]['used_mb']:.0f} to {texts[-1]['used_mb']:.0f} MB"
+    return answer + f". Without a text because of an error: {failed}"
+
+
+def is_the_silence_level_right(texts):
+    return "; ".join(f"{e['loudest_level']:.4f} with {e['words']:.0f} words" for e in texts) or "no text yet"
+
+
 folder = sys.argv[2] if sys.argv[1:2] == ["--folder"] else fetch()
 keyboard = read(folder, "keyboard")
 if not keyboard:
@@ -76,3 +121,9 @@ start = next((e for e in reversed(keyboard) if e["event"] == "process.start"), {
 print(f"{start.get('device')}, {start.get('system')}, build {start.get('build')}, {len(keyboard)} events in {folder}")
 print("Q2 Does the keyboard hear?", can_it_hear(keyboard))
 print("Q3 Is there enough memory?", is_there_enough_memory(keyboard))
+latest = [e for e in keyboard if e["event"] == "text.ready"][-6:]
+print("Q4 Does the model stay outside the keyboard's memory?", does_the_model_stay_outside(keyboard))
+print("Q5 Is the prepared copy used?", is_the_prepared_copy_used(keyboard))
+print("Q6 Is it quick?", is_it_quick(latest))
+print("Q7 Is it stable?", is_it_stable(keyboard))
+print("Q9 Is the silence level right? It is 0.0013. The last ones had", is_the_silence_level_right(latest))

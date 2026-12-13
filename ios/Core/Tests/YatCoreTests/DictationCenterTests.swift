@@ -26,7 +26,7 @@ struct DictationCenterTests {
   private func makeCenter(quiet: Duration = .seconds(60), lost: Duration = .seconds(60), longest: Duration = .seconds(60)) -> DictationCenter {
     var limits = DictationCenter.Limits()
     (limits.quiet, limits.lost, limits.longest) = (quiet, lost, longest)
-    return DictationCenter(microphone: microphone, events: events, limits: limits)
+    return DictationCenter(microphone: microphone, writer: Writer(events: events), events: events, limits: limits)
   }
 
   @Test func aDictationFromTapToTap() throws {
@@ -49,9 +49,28 @@ struct DictationCenterTests {
     #expect(center.phase == .ready)
     #expect(center.level == 0)
     #expect(center.listeningSince == nil)
-    #expect(abs((center.last?.seconds ?? 0) - 0.03) < 0.0001)
-    #expect(center.last?.loudest == 0.1)
-    #expect(try logged().map(\.event) == ["mic.start", "mic.opened", "mic.first_sound", "mic.stop", "mic.closed"])
+    let events = try logged()
+    #expect(events.map(\.event) == ["mic.start", "mic.opened", "mic.first_sound", "mic.stop", "mic.closed"])
+    #expect(abs((events.last?.seconds ?? 0) - 0.03) < 0.0001)
+    #expect(events.last?.loudest.map(Float.init) == 0.1)
+  }
+
+  /// Also the silence between two words, which can be exact zeros.
+  @Test func allSoundOfADictationBecomesText() async throws {
+    let writer = Writer(events: events)
+    let center = DictationCenter(microphone: microphone, writer: writer, events: events)
+    var text: String?
+    writer.onText = { text = try? $1.get() }
+    writer.load { FakeReader() }
+    let sound = FakeReader.sound(words: 5).map { $0 < 0.01 ? 0 : $0 }
+    center.tap()
+    for start in stride(from: 0, to: sound.count, by: 1_600) {
+      microphone.send(.sound(Array(sound[start..<start + 1_600]), rate: 16_000))
+    }
+    center.tap()
+    microphone.send(.closed(reason: "stopped"))
+    for _ in 0..<300 where text == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(text == FakeReader.text(words: 5))
   }
 
   @Test func silenceFromAnUnreadyMicrophoneIsNotListening() {
@@ -102,20 +121,18 @@ struct DictationCenterTests {
     #expect(center.phase == .ready)
   }
 
-  @Test func aRecordingWithoutSoundDoesNotShowTheNumbersOfTheLastOne() throws {
+  @Test func aRecordingWithoutSoundDoesNotReportTheNumbersOfTheLastOne() throws {
     let center = makeCenter()
     center.tap()
     microphone.send(sound)
     center.tap()
     microphone.send(.closed(reason: "stopped"))
-    #expect(center.last != nil)
-
     center.tap()
     center.tap()
     #expect(center.phase == .stopping)
     microphone.send(.closed(reason: "stopped while opening"))
     #expect(center.phase == .ready)
-    #expect(center.last == nil)
+    #expect(try logged().filter { $0.event == "mic.closed" }.map { $0.seconds == 0 && $0.loudest == 0 } == [false, true])
     #expect(try stopReasons() == ["tap", "cancelled"])
   }
 
@@ -170,6 +187,8 @@ struct DictationCenterTests {
   private struct Line: Decodable {
     var event: String
     var reason: String?
+    var seconds: Double?
+    var loudest: Double?
   }
 
   private func logged() throws -> [Line] {

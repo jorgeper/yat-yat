@@ -1,8 +1,6 @@
 import XCTest
 
-/// Uses the keyboard as a person does. script/simulator has switched it on before.
-///
-/// `EVENTS` is the folder where the keyboard writes its events. script/test passes it.
+/// Uses the keyboard as a person does. script/simulator has switched it on before. There is no speech model yet.
 final class KeyboardTests: KeyboardTestCase {
   func testOneBigButtonAndNoLetters() {
     showKeyboard(in: app, field: openTryField())
@@ -43,7 +41,7 @@ final class KeyboardTests: KeyboardTestCase {
     waitForButton("Listening", in: messages)
     messages.buttons["microphone"].tap()
     waitForButton("Dictate", in: messages)
-    XCTAssertTrue(messages.staticTexts["status"].label.hasPrefix("Heard "))
+    waitForStatus("The speech model does not work: it is missing.", in: messages)
     XCTAssertEqual(app.state, .notRunning)
 
     let new = try waitForEvent("mic.closed", after: before)
@@ -80,29 +78,6 @@ final class KeyboardTests: KeyboardTestCase {
     let new = try waitForEvent("mic.closed", after: before)
     // WebKit also closes a microphone that nobody can see. The keyboard must not rely on that.
     XCTAssertEqual(new.first { $0.event == "mic.stop" }?.reason, "hidden")
-  }
-
-  // MARK: Events
-
-  private struct Event: Decodable {
-    var event: String
-    var reason: String?
-    var loudest: Double?
-  }
-
-  private func events() throws -> [Event] {
-    let folder = try XCTUnwrap(ProcessInfo.processInfo.environment["EVENTS"], "run the tests with script/test")
-    guard let text = try? String(contentsOfFile: folder + "/keyboard.jsonl", encoding: .utf8) else { return [] }
-    return try text.split(separator: "\n").map { try JSONDecoder().decode(Event.self, from: Data($0.utf8)) }
-  }
-
-  /// The keyboard writes an event a moment after the screen has changed. Returns all events after the first `count`.
-  private func waitForEvent(_ name: String, after count: Int) throws -> [Event] {
-    let written = expectation(for: NSPredicate { [self] _, _ in
-      MainActor.assumeIsolated { (try? events().dropFirst(count).contains { $0.event == name }) ?? false }
-    }, evaluatedWith: nil)
-    wait(for: [written], timeout: 8)
-    return Array(try events().dropFirst(count))
   }
 }
 

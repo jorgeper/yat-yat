@@ -1,14 +1,36 @@
 import Foundation
 import YatCore
 
-/// The text above the button.
+/// The text above the button. Its pale part can still change.
 @MainActor
 enum StatusText {
-  static func text(for center: DictationCenter) -> String {
+  static func text(for center: DictationCenter, _ writer: Writer, _ delivery: Delivery) -> Transcript.Preview {
     switch center.phase {
-    case .refused(let failure): explanation(failure)
-    case .ready: center.last.map(report) ?? "Tap and speak."
-    case .starting, .listening, .interrupted, .stopping: ""
+    case .refused(let failure): firm(explanation(failure))
+    case .starting: firm("")
+    case .listening, .interrupted, .stopping: explanation(writer.model).map(firm) ?? writer.preview
+    case .ready where writer.isFinishing: explanation(writer.model).map(firm) ?? pale(writer.preview.text)
+    case .ready: firm(delivery.waiting.first ?? delivery.last.map(result) ?? explanation(writer.model) ?? "Tap and speak.")
+    }
+  }
+
+  private static func firm(_ text: String) -> Transcript.Preview { Transcript.Preview(settled: text) }
+  private static func pale(_ text: String) -> Transcript.Preview { Transcript.Preview(tentative: text) }
+
+  private static func result(_ outcome: Delivery.Outcome) -> String {
+    switch outcome {
+    case .inserted(let text): text
+    case .nothingHeard: "Nothing heard."
+    case .failed(let reason): "That could not be turned into text: \(reason)"
+    }
+  }
+
+  private static func explanation(_ model: Writer.Model) -> String? {
+    switch model {
+    case .unknown, .ready: nil
+    case .loading(let start):
+      "Preparing the speech model, \(Int(Date.now.timeIntervalSince(start))) s. After an install, this can take minutes."
+    case .failed(let reason): "The speech model does not work: \(reason)"
     }
   }
 
@@ -19,17 +41,5 @@ enum StatusText {
     case .unavailable: "This iPhone does not let a web page record. Lockdown Mode causes that."
     case .other(let reason): "The microphone did not start: \(reason). Tap to try again."
     }
-  }
-
-  /// Until the keyboard can write text, it shows the numbers that only a real iPhone can tell.
-  private static func report(_ last: DictationCenter.Summary) -> String {
-    let memory = Memory.now()
-    let limit = memory.limit.map { "\(Int($0)) MB" } ?? "unknown"
-    return """
-      Heard \(last.seconds.formatted(.number.precision(.fractionLength(1)))) s, \
-      first sound after \(Int(last.firstSound / .milliseconds(1))) ms, \
-      loudest \(last.loudest.formatted(.number.precision(.fractionLength(3)))).
-      Memory: \(Int(memory.used)) MB used, limit \(limit).
-      """
   }
 }

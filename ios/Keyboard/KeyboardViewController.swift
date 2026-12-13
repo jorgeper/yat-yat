@@ -8,8 +8,9 @@ final class KeyboardViewController: UIInputViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     let keyboard = KeyboardView(
-      dictation: KeyboardProcess.shared.center,
+      process: KeyboardProcess.shared,
       onTap: { [weak self] in self.map(KeyboardProcess.shared.tapped) },
+      onInsert: { KeyboardProcess.shared.delivery.insertWaiting() },
       onDelete: { [weak self] in self?.textDocumentProxy.deleteBackward() },
       onReturn: { [weak self] in self?.textDocumentProxy.insertText("\n") })
     if needsInputModeSwitchKey {  // iPhones with a home button: iOS draws no globe key there

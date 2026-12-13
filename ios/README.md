@@ -4,9 +4,9 @@ A dictation keyboard for one person's iPhone. It has no letters, only one huge m
 again, and the text is in the field. Speech recognition is NVIDIA's Parakeet model, running on the phone. Apart from
 downloading the model once, nothing uses the network.
 
-**State:** the keyboard records and shows how loud it is, how long the first sound took and how much memory iOS gives
-it. It does not write text yet. The speech model already works on the Mac. The keyboard ran in the iOS simulator only,
-not on a real iPhone.
+**State:** it works in the iOS simulator: a recorded sentence that is played to the keyboard in Apple's Messages ends up
+in the message. It has not run on a real iPhone yet. If iOS ends the keyboard while it works, for example because it
+needs the memory, the words of that dictation are lost. That comes next.
 
 The plan, what iOS allows, and the reasons are in
 [the design document](docs/design/2026-12-13-offline-dictation-keyboard.md).
@@ -26,9 +26,9 @@ Then:
 script/test
 ```
 
-This builds everything, measures the speech model, makes a new simulator, switches the keyboard on in it, uses the
-keyboard in our app and in Apple's Messages, and deletes the simulator. A second, small one has a home button. All of it
-takes between six and seven minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
+This builds everything, measures the speech model, makes a new simulator, switches the keyboard on in it, dictates a
+recorded sentence into Apple's Messages, and deletes the simulator. A second, small one has a home button. All of it
+takes about nine minutes. With `--keep`, the simulators stay, so that you can look at the keyboard.
 
 ## Measure the speech model
 
@@ -51,8 +51,9 @@ The iPhone needs iOS 27.2 or later. Connect it with a cable, then:
 script/device
 ```
 
-The script says what is missing, such as Developer Mode, and prints the steps on the phone. The first time, it
-registers the app, the keyboard, their shared folder and the iPhone with Apple, under your account.
+The script says what is missing, such as Developer Mode, copies the speech model to the phone and prints the steps
+there. The first time, it registers the app, the keyboard, their shared folder and the iPhone with Apple, under your
+account.
 
 After some dictations, this fetches what the keyboard noted and answers the open questions of the design:
 

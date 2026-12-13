@@ -26,36 +26,28 @@ public final class DictationCenter {
     public init() {}
   }
 
-  /// What a recording was like.
-  public struct Summary: Equatable, Sendable {
-    /// From the tap to the first sound.
-    public var firstSound: Duration
-    public var seconds = 0.0
-    public var loudest: Float = 0
-  }
-
   public private(set) var phase = Phase.ready
   /// How loud it is now, from 0 to 1 as a person hears it.
   public private(set) var level = 0.0
   /// When the first sound of the running dictation arrived.
   public private(set) var listeningSince: Date?
-  /// The last recording. Nil if it had no sound.
-  public private(set) var last: Summary?
 
   @ObservationIgnored private let microphone: any Microphone
+  @ObservationIgnored private let writer: Writer
   @ObservationIgnored private let events: Events
   @ObservationIgnored private let limits: Limits
 
   /// The number of the running recording, or of the last one.
-  @ObservationIgnored private var recording = 0
+  @ObservationIgnored public private(set) var recording = 0
   @ObservationIgnored private var asked = ContinuousClock.now
   @ObservationIgnored private var lastSound = ContinuousClock.now
-  /// Nil until the first sound of the running recording.
-  @ObservationIgnored private var summary: Summary?
+  /// What the running recording was like so far. Nil until its first sound.
+  @ObservationIgnored private var summary: (seconds: Double, loudest: Float)?
   @ObservationIgnored private var watch: Task<Void, Never>?
 
-  public init(microphone: any Microphone, events: Events, limits: Limits = Limits()) {
+  public init(microphone: any Microphone, writer: Writer, events: Events, limits: Limits = Limits()) {
     self.microphone = microphone
+    self.writer = writer
     self.events = events
     self.limits = limits
     microphone.onEvent = { [weak self] recording, event in self?.received(event, of: recording) }
@@ -117,6 +109,7 @@ public final class DictationCenter {
 
   private func heard(_ samples: [Float], rate: Double) {
     let loudest = samples.reduce(0) { max($0, abs($1)) }
+    if loudest > 0 || summary != nil { writer.add(samples, rate: rate, to: recording) }
     // A microphone that is not ready yet, or that iOS has muted, delivers exact zeros. A quiet room does not.
     guard loudest > 0 else { return }
     lastSound = .now
@@ -128,9 +121,8 @@ public final class DictationCenter {
     level = Self.loudness(samples)
   }
 
-  private func begin() -> Summary {
-    let firstSound = ContinuousClock.now - asked
-    log("mic.first_sound", ["ms": .number((firstSound / .milliseconds(1)).rounded())])
+  private func begin() -> (seconds: Double, loudest: Float) {
+    log("mic.first_sound", ["ms": .number(((ContinuousClock.now - asked) / .milliseconds(1)).rounded())])
     listeningSince = .now
     watch = Task { [weak self, limits] in
       while !Task.isCancelled {
@@ -139,7 +131,7 @@ public final class DictationCenter {
         checkForSound()
       }
     }
-    return Summary(firstSound: firstSound)
+    return (0, 0)
   }
 
   private func checkForSound() {
@@ -156,9 +148,9 @@ public final class DictationCenter {
   }
 
   private func end(_ phase: Phase) {
+    writer.end(recording)
     watch?.cancel()
     watch = nil
-    last = summary
     summary = nil
     level = 0
     listeningSince = nil
