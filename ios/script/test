@@ -1,7 +1,48 @@
 #!/bin/bash
-# Builds everything and runs every test on this Mac, with no person involved.
+# Builds everything and runs every test on this Mac, with no person involved. The last line says whether all passed.
+# usage: script/test [--keep]    --keep leaves the simulator running
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+mkdir -p build
+log=build/test.log; : > "$log"
+keep=${1:-}
 
-swift test --package-path Core --build-path build/core
+# Runs a command quietly. Shows what went wrong when it fails.
+step() {
+  local title=$1 start=$SECONDS; shift
+  echo "=== $title" >> "$log"
+  if "$@" >> "$log" 2>&1; then echo "ok   $title, $((SECONDS - start)) s"; else fail "$title"; fi
+}
+
+# The same for tests. A run that finds no test counts as a success for Xcode, but not here.
+tests() {
+  step "$@"
+  output "$1" | grep -E 'Test run with [1-9]|Executed [1-9]' > /dev/null || fail "$1: no test ran"
+}
+
+output() { sed -n "/^=== $1\$/,\$p" "$log"; }
+
+fail() {
+  echo "FAIL $1"
+  output "${1%%:*}" | grep -E '^(/[^ ]*: )?error: |✘|^\*\* |^ld: ' | sort -u | head -30 || true
+  echo "Everything is in $PWD/$log"
+  exit 1
+}
+
+xcode() {
+  xcodebuild "$@" -project YatYat.xcodeproj -scheme YatYat -derivedDataPath build/derived -collect-test-diagnostics never
+}
+
+simulator=""
+cleanup() { [ -z "$simulator" ] || [ "$keep" = --keep ] || xcrun simctl delete "$simulator"; }
+trap cleanup EXIT
+trap 'exit 1' INT TERM  # without this, Ctrl-C skips the cleanup
+make_simulator() { simulator=$(script/simulator "yatyat-test-$$" build/derived/Build/Products/Debug-iphonesimulator/YatYat.app); }
+
+tests "core library" swift test --package-path Core --build-path build/core
+step "project" xcodegen
+step "simulator build" xcode build-for-testing -destination "generic/platform=iOS Simulator" ARCHS=arm64
+step "new simulator" make_simulator
+tests "web microphone" xcode test-without-building -destination "id=$simulator" -only-testing KeyboardTests
+echo "All tests passed."

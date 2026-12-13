@@ -1,0 +1,18 @@
+#!/bin/bash
+# Makes a new simulator with the app and its microphone permission, and prints its ID.
+# usage: script/simulator <name> <YatYat.app> [device type, such as iPhone-SE-3rd-generation]
+set -euo pipefail
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+name=$1 app=$2 device=com.apple.CoreSimulator.SimDeviceType.${3:-iPhone-18-Pro}
+app_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+
+id=$(xcrun simctl create "$name" "$device")  # with the newest iOS that fits
+trap 'xcrun simctl delete "$id"' EXIT
+trap 'exit 1' INT TERM  # without this, Ctrl-C skips the line above
+{
+  xcrun simctl bootstatus "$id" -b
+  xcrun simctl install "$id" "$app"
+  xcrun simctl privacy "$id" grant microphone "$app_id"
+} >&2
+trap - EXIT
+echo "$id"

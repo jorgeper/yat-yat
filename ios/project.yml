@@ -1,0 +1,61 @@
+# The Xcode project is made from this file by `xcodegen` and is not committed.
+name: YatYat
+options:
+  deploymentTarget: {iOS: "27.2"}
+configFiles: {Debug: project.xcconfig, Release: project.xcconfig}
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # The simulator needs no account, but without a signature it ignores the App Group.
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+    "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
+packages:
+  Core: {path: Core}
+targets:
+  YatYat:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - {package: Core, product: YatCore}
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: YatYat
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SharedFolder: $(SHARED_FOLDER)
+        NSMicrophoneUsageDescription: YatYat turns what you say into text. The sound stays on this iPhone.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    entitlements:
+      path: App/YatYat.entitlements
+      properties:
+        com.apple.security.application-groups: [$(SHARED_FOLDER)]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+  KeyboardTests:
+    type: bundle.unit-test
+    platform: iOS
+    # iOS cannot load a keyboard into a test, so the tests run inside the app with the files they need.
+    sources: [KeyboardTests, Keyboard/WebMicrophone.swift, Keyboard/Microphone.html]
+    dependencies:
+      - target: YatYat
+      - {package: Core, product: YatCore}
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboardtests
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  YatYat:
+    build:
+      targets: {YatYat: all, KeyboardTests: [test]}
+    test:
+      targets: [KeyboardTests]

@@ -18,3 +18,12 @@ xcuserdata/
 
 # offline-katana worktrees
 .worktrees/
+
+# Made by xcodegen from project.yml
+/YatYat.xcodeproj/
+/App/Info.plist
+/App/YatYat.entitlements
+/Keyboard/Info.plist
+
+# Signing team of this computer
+/local.xcconfig

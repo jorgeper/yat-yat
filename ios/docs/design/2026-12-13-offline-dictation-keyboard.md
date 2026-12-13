@@ -201,7 +201,7 @@ Apple's own small microphone below the keyboard should go away when the keyboard
 - **Every recording has a number.** It is part of every message in both directions. The page checks it after every wait and closes a microphone that is no longer wanted. The keyboard drops messages with another number.
 - **Start limit.** The clock starts when the loaded page is asked for the microphone. If no real sound arrives within 3 s, or 8 s with a Bluetooth headset, the keyboard takes a new web view and tries once more. Then it shows the reason and a button "Record in the app". It never opens the app by itself.
 - **Release.** The page confirms that the microphone is closed. If it does not within 2 s, the keyboard throws the page away, which closes it too.
-- **Interruptions.** A call, Siri, an alarm or a notification tone can stop the sound. After 1 s without sound the button says "Interrupted" and the page tries to resume. After 6 s the dictation ends with the sound so far. A headset that is taken off counts as an interruption, too.
+- **Interruptions.** A call, Siri, an alarm or a notification tone can stop the sound. After 1 s without sound the button says "Interrupted" and the page tries to resume. After 6 s the dictation ends with the sound so far. A headset that is taken off counts as an interruption, too. If WebKit ends the microphone for good, the dictation ends at once with the sound so far.
 - **Sign of life.** The keyboard sends one every second. After 3 s without it the page closes the microphone by itself.
 - **Raw sound.** Echo cancellation, noise suppression and automatic gain are off, because a quieter recording did no harm in our test. A setting turns Apple's voice processing on, to compare on the phone.
 - **Other sound.** Music pauses while the keyboard records (F13). W5 builds the order that worked once: the keyboard opens its own sound session before the recording, and tells other apps after it that they may go on.
@@ -288,13 +288,14 @@ If the iPhone refuses the main route, wave W6 adds the remote control of option 
 |---|---|
 | Full Access is off | Checked again for a few seconds, because iOS reports it late. Then the keyboard says how to turn it on |
 | Microphone permission missing | The keyboard opens the app at that step |
+| iOS refuses the web page although the permission is there | The keyboard tries once more, then shows WebKit's own name for the reason |
 | Model missing or damaged | The keyboard says so and opens the app |
 | The phone locks, or the keyboard hides while recording | The recording stops. What was said until then is kept, and its text is offered next time, with the time at which it stopped |
 | iOS ends the keyboard | The next process reads the sound file and offers the text |
 | iOS has deleted the prepared copy of the model | It is prepared again, with the same message as after an install |
 | A read throws an error twice | The sound is kept and the keyboard offers "Try again" |
 | Nothing was heard | The keyboard says "Nothing heard" and offers to read the sound anyway |
-| The web process ends | The dictation ends with the sound so far, and a new page is loaded |
+| The web process ends | Before the first sound, the keyboard tries once more with a new page. Later, the dictation ends with the sound so far, and a new page is loaded |
 | A dictation reaches 10 minutes | It ends as if the operator had tapped |
 | Lockdown Mode | The page reports that recording does not exist. The keyboard offers the app |
 

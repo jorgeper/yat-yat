@@ -1,0 +1,6 @@
+// The names by which iOS knows the app. Everything else derives from them.
+APP_ID = com.yatyat.mobile
+SHARED_FOLDER = group.$(APP_ID)
+
+// Your team, and another APP_ID if Apple says that this one is taken. Git ignores this file.
+#include? "local.xcconfig"
