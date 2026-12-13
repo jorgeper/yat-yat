@@ -1,0 +1,6 @@
+{
+  "checks": {
+    "run": {"tests": "script/test"},
+    "timeout_minutes": 30
+  }
+}

@@ -304,7 +304,7 @@ There is nothing to migrate. The work ships in waves of one component each, abou
 
 | Wave | Delivers | Gate before the next wave |
 |---|---|---|
-| W1 | Project, test command, and a keyboard with the big button and the web microphone that shows sound level, time to first sound and memory. Scripts that install it on an iPhone and fetch its events | Tests pass three times in a row, each on a newly created simulator, and the keyboard reports Full Access there. The iPhone build compiles unsigned, and a script finds every needed setting in it |
+| W1 | In three pull requests (core library, web microphone, keyboard): project, test command, and a keyboard with the big button and the web microphone that shows sound level, time to first sound and memory. Scripts that install it on an iPhone and fetch its events | Tests pass three times in a row, each on a newly created simulator, and the keyboard reports Full Access there. The iPhone build compiles unsigned, and a script finds every needed setting in it |
 | W2 | Speech model in the core library, windows, command-line tool | Word errors, live text and memory within the limits in the test table |
 | W3 | Dictation in the keyboard: live text, insertion, journal, memory guard. This is the proof of concept | The end-to-end test passes in Apple's Messages. If the iPhone is connected by then, Q1 to Q3 are answered first |
 | W4 | App: setup steps, model download, model choice, recording, diagnostics | Download, damage and resume tests pass |

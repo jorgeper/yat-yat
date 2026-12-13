@@ -1,0 +1,7 @@
+#!/bin/bash
+# Builds everything and runs every test on this Mac, with no person involved.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+
+swift test --package-path Core --build-path build/core
