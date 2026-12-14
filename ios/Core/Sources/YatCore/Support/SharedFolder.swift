@@ -6,10 +6,11 @@ public struct SharedFolder: Sendable {
 
   public init(url: URL) { locate = { url } }
 
-  /// The App Group that `SharedFolder` in Info.plist names.
+  /// The folder Library in the App Group that `SharedFolder` in Info.plist names. iOS makes it when it installs the app,
+  /// and a Mac can copy files only to a folder that exists.
   public init(bundle: Bundle = .main) {
     let group = bundle.object(forInfoDictionaryKey: "SharedFolder") as? String ?? ""
-    locate = { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) }
+    locate = { FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)?.appending(path: "Library") }
   }
 
   /// A folder inside, created when missing. Nothing in it goes into a backup: it can hold spoken words.

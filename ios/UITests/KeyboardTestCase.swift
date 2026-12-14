@@ -8,48 +8,71 @@ class KeyboardTestCase: XCTestCase {
   let app = XCUIApplication()
   let messages = XCUIApplication(bundleIdentifier: "com.apple.MobileSMS")
 
-  override func setUp() async throws { continueAfterFailure = false }
-
-  /// Opens our app, which has a text field to try the keyboard in.
-  func openTryField() -> XCUIElement {
-    app.launch()
-    return app.textViews["try"]
+  /// A dictation that another test has left behind would be offered in this one.
+  override func setUp() async throws {
+    continueAfterFailure = false
+    for name in ["journal", "endings"] {
+      let files = try? FileManager.default.contentsOfDirectory(at: folder(name), includingPropertiesForKeys: nil)
+      for file in files ?? [] { try? FileManager.default.removeItem(at: file) }
+    }
   }
 
-  /// Opens the first conversation in Apple's Messages. A new simulator comes with some.
+  /// On the iPhone Duo, iOS draws no globe below the keyboard, so the keyboard has its own.
+  var isDuo: Bool { ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4" }
+
+  /// Opens the text field behind the gear of our app.
+  func openTryField() -> XCUIElement {
+    app.launch()
+    app.buttons["Setup"].firstMatch.tap()
+    return app.descendants(matching: .any).matching(identifier: "try").firstMatch
+  }
+
+  /// Opens the first conversation in Apple's Messages. A new simulator comes with some, and perhaps with a greeting.
   func openMessageField() -> XCUIElement {
     messages.terminate()
     messages.launch()
-    for title in ["Continue", "OK", "Not Now"] where messages.buttons[title].waitForExistence(timeout: 2) {
-      messages.buttons[title].tap()
+    let field = messages.descendants(matching: .any).matching(identifier: "messageBodyField").firstMatch
+    let greetings = ["Continue", "OK", "Not Now"].map { messages.buttons[$0] }, conversation = messages.cells.firstMatch
+    for _ in 0..<20 where !field.isHittable {
+      if let greeting = greetings.first(where: { $0.exists }) {
+        greeting.tap()
+      } else if conversation.appears(within: 2) {
+        conversation.tap()
+        _ = field.waitForExistence(timeout: 3)
+      }
     }
-    XCTAssertTrue(messages.cells.firstMatch.waitForExistence(timeout: 10))
-    messages.cells.firstMatch.tap()
-    return messages.descendants(matching: .any).matching(identifier: "messageBodyField").firstMatch
+    return field
   }
 
   func showKeyboard(in host: XCUIApplication, field: XCUIElement) {
-    XCTAssertTrue(field.waitForExistence(timeout: 20), "no text field")
+    XCTAssertTrue(field.appears(within: 20), "no text field")
     field.tap()
-    let microphone = host.buttons["microphone"]
-    // iOS shows the keyboard that was used last, so an earlier test can have left Apple's. When ours has been ended, iOS
-    // sometimes drops the new one at the first try.
-    for _ in 0..<5 where !microphone.waitForExistence(timeout: 5) { host.buttons["Next keyboard"].tap() }
-    XCTAssertTrue(microphone.waitForExistence(timeout: 15), "our keyboard does not appear")
-  }
-
-  func waitForButton(_ state: String, in host: XCUIApplication, timeout: TimeInterval = 8) {
-    let button = host.buttons["microphone"]
-    let reached = expectation(for: NSPredicate(format: "value == %@", state), evaluatedWith: button)
-    if XCTWaiter().wait(for: [reached], timeout: timeout) != .completed {
-      XCTFail("the button says \(button.value ?? "nothing") instead of \(state). Status: \(host.staticTexts["status"].label)")
+    let key = host.buttons["dictate"], globe = host.buttons["Next keyboard"]
+    // iOS shows the keyboard that was used last, so an earlier test can have left Apple's, which has a space bar. When
+    // ours has been ended, iOS sometimes drops the new one at the first try.
+    for _ in 0..<5 where !key.exists {
+      if !host.keys["space"].exists, key.waitForExistence(timeout: 5) { break }
+      if globe.exists { globe.tap() }
+      _ = key.waitForExistence(timeout: 3)
     }
+    XCTAssertTrue(key.appears(within: 15), "our keyboard does not appear")
   }
 
-  func waitForStatus(_ start: String, in host: XCUIApplication, timeout: TimeInterval = 8) {
-    let status = host.staticTexts["status"]
-    let reached = expectation(for: NSPredicate(format: "label BEGINSWITH %@", start), evaluatedWith: status)
-    if XCTWaiter().wait(for: [reached], timeout: timeout) != .completed { XCTFail("the keyboard says: \(status.label)") }
+  /// Waits until the wide key says this, perhaps with a second line.
+  func waitForKey(_ start: String, in host: XCUIApplication, timeout: TimeInterval = 8) {
+    let key = host.buttons["dictate"]
+    let reached = wait(upTo: timeout) { key.exists && (key.value as? String ?? "").hasPrefix(start) }
+    XCTAssertTrue(reached, "the key says \(key.value ?? "nothing") instead of \(start)")
+  }
+
+  /// Looks all the time. XCTest's own expectations look once a second, and not at all during the first.
+  func wait(upTo seconds: TimeInterval, until isTrue: () -> Bool) -> Bool {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while !isTrue() {
+      if Date.now > end { return false }
+      Thread.sleep(forTimeInterval: 0.05)
+    }
+    return true
   }
 
   // MARK: Events
@@ -62,6 +85,7 @@ class KeyboardTestCase: XCTestCase {
     var field_known: Bool?
     var process: Int32?
     var endings: Int?
+    var views: Int?
   }
 
   nonisolated func events() throws -> [Event] {
@@ -93,11 +117,14 @@ class KeyboardTestCase: XCTestCase {
   }
 
   /// The keyboard writes an event a moment after the screen has changed. Returns all events after the first `count`.
-  func waitForEvent(_ name: String, after count: Int) throws -> [Event] {
-    let written = expectation(for: NSPredicate { [self] _, _ in
-      MainActor.assumeIsolated { (try? events().dropFirst(count).contains { $0.event == name }) ?? false }
-    }, evaluatedWith: nil)
-    wait(for: [written], timeout: 8)
+  func waitForEvent(_ name: String, after count: Int, timeout: TimeInterval = 8) throws -> [Event] {
+    let isWritten = wait(upTo: timeout) { (try? events().dropFirst(count).contains { $0.event == name }) ?? false }
+    XCTAssertTrue(isWritten, "the keyboard has not written \(name)")
     return Array(try events().dropFirst(count))
   }
+}
+
+extension XCUIElement {
+  /// `waitForExistence` takes a second even for what is there already.
+  func appears(within seconds: TimeInterval) -> Bool { exists || waitForExistence(timeout: seconds) }
 }

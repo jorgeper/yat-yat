@@ -19,101 +19,112 @@ final class StatusTests {
     writer = Writer(events: events, journal: journal, modelGuard: ModelGuard(folder, system: ""))
     center = DictationCenter(microphone: microphone, writer: writer, events: events)
     delivery = Delivery(events: events, journal: journal) { [controller] in controller }
+    writer.onGuess = { [delivery] in delivery.heard($0, $1, $2) }
     writer.onEnd = { [delivery] in delivery.ended($0, $1) }
   }
 
   @Test func fromTheFirstTapToTheText() async throws {
-    expect("Tap and speak.")
-    writer.load { Reader() }
+    expect("Dictate")
+    writer.load("ultra") { Reader() }
     try await until { writer.model == .ready }
-    expect("Tap and speak.")
+    expect("Dictate")
     tap()
-    expect("")
+    expect("Starting")  // words spoken now would be lost
     speak()
-    try await until { writer.preview.text != "" }
-    #expect(status == Status(text: writer.preview))
+    #expect(status == Status(key: .sound(level: center.level)))
+    #expect(center.level > 0)
     center.tap()
+    guard case .sound = status.key else { return #expect(Bool(false), "the bars vanish before the microphone is closed") }
     microphone.send(.closed(reason: "stopped"))
-    #expect(status == Status(text: .init(tentative: writer.preview.text)), "firm words would look like the result")
+    expect("Dictate")
     try await until { !writer.isFinishing }
-    expect("Good morning.", .insertAgain)
-    tap()
-    expect("")
+    expect("Dictate")
   }
 
   @Test func withoutAModel() async throws {
-    writer.load {
-      Thread.sleep(forTimeInterval: 0.3)
+    writer.load("ultra") {
+      Thread.sleep(forTimeInterval: 2.5)
       throw CancellationError()
     }
-    #expect(status.text.settled.hasPrefix("Preparing the speech model, 0 s."))
-    tap()
-    speak()
-    #expect(status.text.settled.hasPrefix("Preparing the speech model"), "nobody says why no words appear")
-    stop()
-    #expect(status.text.settled.hasPrefix("Preparing the speech model"), "pale words that never come")
-    try await until { writer.model != .unknown && !isLoading }
-    expect("The speech model does not work: CancellationError()", .tryAgain)
-    writer.load { Reader() }
+    expect("Dictate")  // usually the model is there in a second, and nobody needs to know
+    try await until { words.detail.hasPrefix("Getting ready, ") }
+    dictate()
+    #expect(words.detail.hasPrefix("Text follows, "))
+    try await until { !isLoading }
+    expect("Try again", "CancellationError()")
+    writer.load("ultra") { throw NoModel() }
+    try await until { words.title != "Try again" && !isLoading }
+    expect("No speech model", "Get it in the YatYat app")
+    writer.load("ultra") { Reader() }
     try await until { !writer.isFinishing }
-    expect("Good morning.", .insertAgain)
+    expect("Dictate")
   }
 
   @Test func aCancelCanBeTakenBack() async throws {
-    writer.load { Reader() }
+    writer.load("ultra") { Reader() }
+    try await until { writer.model == .ready }  // on a busy Mac, the key would say that it is loading
     tap()
     speak()
     center.cancel()
     microphone.send(.closed(reason: "stopped"))
-    expect("Cancelled.", .undo)
+    expect("Dictate", offer: .undo)
     writer.undo()
-    try await until { !writer.isFinishing }
-    expect("Good morning.", .insertAgain)
+    expect("Dictate")
   }
 
-  @Test func aWaitingTextComesBeforeEverythingElse() async throws {
-    for number in 1...2 {
-      let id = UUID()
-      try journal.append([0], to: id)
-      try journal.store("Text \(number).", for: id)
-      if number == 2 { #expect(journal.claim(id)) }
-    }
+  /// Nobody wants to see the bars of a dictation that has not even begun.
+  @Test func aCancelBeforeTheFirstSound() {
+    tap()
+    center.cancel()
+    #expect(center.phase == .stopping)
+    expect("Dictate")
+  }
+
+  @Test func offersATextThatStandsNowhere() throws {
+    let id = UUID()
+    try journal.append([0], to: id)
+    try journal.store("Good morning.", for: id)
     delivery.refresh()
-    expect("Text 1.", .insert, .discard)
+    expect("Dictate", offer: .insert("Good morning."))
+    tap()
+    #expect(status.offer == nil, "it stands in the way while somebody speaks")
+    center.cancel()
+    microphone.send(.closed(reason: "stopped"))
     delivery.discard()
-    expect("Text 2.", .insertAgain, .discard)  // it may have arrived already
-    writer.load { throw CancellationError() }
-    try await until { writer.model != .unknown && !isLoading }
-    expect("Text 2.", .insertAgain, .discard)
-    delivery.discard()
-    expect("The speech model does not work: CancellationError()", .tryAgain)
+    expect("Dictate")
   }
 
   @Test func withoutWords() async throws {
-    writer.load { Reader(words: []) }
+    writer.load("ultra") { Reader(words: []) }
     dictate()
     try await until { !writer.isFinishing }
-    expect("Nothing heard.")
+    expect("Dictate", "Nothing heard")
     delivery.ended(0, .failed(CancellationError()))
-    expect("No text yet. The keyboard tries again by itself, with the sound that it could keep: CancellationError()")
+    expect("Dictate", "No text yet, it tries again")
   }
 
   @Test(arguments: [
-    (.noFullAccess, "Full Access"), (.notAllowed, "allow the microphone"), (.unavailable, "Lockdown Mode"), (.other("busy"), "busy"),
+    (.noFullAccess, "Full Access off"), (.notAllowed, "Microphone off"), (.unavailable, "No microphone"), (.taken, "Microphone in use"),
+    (.other("busy"), "Try again"),
   ] as [(MicrophoneFailure, String)])
-  func saysWhyItCannotRecord(failure: MicrophoneFailure, words: String) {
+  func saysWhyItCannotRecord(failure: MicrophoneFailure, title: String) {
     tap()
     microphone.send(.failed(failure))
-    #expect(status.text.settled.contains(words))
-    #expect(status.offers.isEmpty)
+    #expect(words.title == title)
+    #expect(!words.detail.isEmpty)
   }
 
   // MARK: Helpers
 
   private var status: Status { .now(center, writer, delivery) }
 
-  private func expect(_ text: String, _ offers: Status.Offer..., at location: SourceLocation = #_sourceLocation) {
-    #expect(status == Status(text: .init(settled: text), offers: offers), sourceLocation: location)
+  private var words: (title: String, detail: String) {
+    if case .words(let title, let detail, _) = status.key { (title, detail) } else { ("", "") }
+  }
+
+  private func expect(_ title: String, _ detail: String = "", offer: KeyRow.Offer? = nil, at location: SourceLocation = #_sourceLocation) {
+    #expect(words == (title, detail), sourceLocation: location)
+    #expect(status.offer == offer, sourceLocation: location)
   }
 
   private var isLoading: Bool { if case .loading = writer.model { true } else { false } }

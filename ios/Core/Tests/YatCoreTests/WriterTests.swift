@@ -12,11 +12,14 @@ final class WriterTests {
   private let writer: Writer
   private var outcomes: [Int: String] = [:]
   private var order: [Int] = []
+  /// What a dictation says so far.
+  private var guesses: [Int: String] = [:]
 
   init() {
     folder = SharedFolder(url: url)
     journal = Journal(folder)
     writer = Self.makeWriter(folder)
+    writer.onGuess = { [unowned self] number, _, text in guesses[number] = text }
     writer.onEnd = { [unowned self] number, outcome in
       order.append(number)
       outcomes[number] = Self.words(outcome)
@@ -26,7 +29,7 @@ final class WriterTests {
   // MARK: Dictating
 
   @Test func showsWordsWhileTheySpeakAndThenTheWholeText() async throws {
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     let sound = FakeReader.sound(words: 20)
     var shown = [""]
     writer.begin(1)
@@ -34,8 +37,8 @@ final class WriterTests {
       for tenth in 0..<10 {
         writer.add(Array(sound[(second * 16_000 + tenth * 1_600)...].prefix(1_600)), rate: 16_000, to: 1)
       }
-      try await until { writer.preview.text != shown.last }
-      shown.append(writer.preview.text)
+      try await until { guesses[1] != nil && guesses[1] != shown.last }
+      shown.append(guesses[1]!)
     }
     #expect(zip(shown, shown.dropFirst()).allSatisfy { $1.hasPrefix($0) })
     #expect(outcomes.isEmpty)
@@ -50,10 +53,10 @@ final class WriterTests {
 
   @Test func losesNothingWhileThereIsNoModel() async throws {
     say(words: 3, as: 1)
-    writer.load { throw ParakeetError.missingOutput("encoder") }
+    writer.load("ultra") { throw ParakeetError.missingOutput("encoder") }
     try await until { writer.model == .failed("missingOutput(\"encoder\")") }
     say(words: 5, as: 2)
-    writer.load {
+    writer.load("ultra") {
       Thread.sleep(forTimeInterval: 0.2)
       return FakeReader()
     }
@@ -65,18 +68,17 @@ final class WriterTests {
   }
 
   @Test func aNewDictationCanBeginBeforeTheLastTextIsThere() async throws {
-    writer.load { SlowReader() }
+    writer.load("ultra") { SlowReader() }
     let sound = FakeReader.sound(words: 20)
     writer.begin(1)
     writer.add(Array(sound[..<(sound.count / 2)]), rate: 16_000, to: 1)
-    try await until { writer.preview.text != "" }
+    try await until { guesses[1] != nil }
     writer.add(Array(sound[(sound.count / 2)...]), rate: 16_000, to: 1)  // still being read when the next one begins
     writer.end(1)
     writer.begin(2)
-    #expect(writer.preview.text == "", "words of the last dictation are still there")
     writer.add(FakeReader.sound(words: 4), rate: 16_000, to: 2)
-    try await until { writer.preview.text != "" }
-    #expect(writer.preview.text == FakeReader.text(words: 4))
+    try await until { guesses[2] != nil }
+    #expect(guesses[2] == FakeReader.text(words: 4))
     #expect(outcomes == [1: FakeReader.text(words: 20)])
     writer.end(2)
     try await until { outcomes.count == 2 }
@@ -88,7 +90,7 @@ final class WriterTests {
     writer.end(1)
     #expect(outcomes == [1: "nothing"])
     #expect(!writer.isFinishing)
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     writer.begin(2)
     writer.add([Float](repeating: 0.0001, count: 16_000), rate: 16_000, to: 2)
     writer.end(2)
@@ -101,7 +103,7 @@ final class WriterTests {
   // MARK: Cancelling
 
   @Test func aCancelledDictationCanComeBack() async throws {
-    writer.load { SlowReader() }
+    writer.load("ultra") { SlowReader() }
     let sound = FakeReader.sound(words: 12)
     writer.begin(1)
     writer.add(Array(sound[..<(sound.count / 2)]), rate: 16_000, to: 1)  // is being read in this moment
@@ -126,7 +128,7 @@ final class WriterTests {
 
   @Test(arguments: Goodbye.allCases)
   func aCancelledDictationIsGoneForGood(after goodbye: Goodbye) async throws {
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     writer.begin(1)
     writer.add(FakeReader.sound(words: 5), rate: 16_000, to: 1)
     writer.cancel(1)
@@ -151,13 +153,13 @@ final class WriterTests {
   // MARK: When iOS ends or freezes the keyboard
 
   @Test func theNextProcessReadsWhatWasLeftBehind() async throws {
-    writer.begin(1)
-    writer.add(FakeReader.sound(words: 7), rate: 16_000, to: 1)
     let next = Self.makeWriter(folder)
     var found: [Int: String] = [:]
     next.onEnd = { found[$0] = Self.words($1) }
-    next.load { FakeReader() }
+    next.load("ultra") { FakeReader() }
     try await until { next.model == .ready }
+    writer.begin(1)
+    writer.add(FakeReader.sound(words: 7), rate: 16_000, to: 1)
     next.readLeftOver()
     #expect(!next.isFinishing, "the other process can still go on")
 
@@ -171,7 +173,7 @@ final class WriterTests {
     #expect(!next.isFinishing)
 
     // The first process was only frozen, and goes on.
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     writer.add(FakeReader.sound(words: 2), rate: 16_000, to: 1)
     writer.end(1)
     try await until { !outcomes.isEmpty }
@@ -190,7 +192,7 @@ final class WriterTests {
   @Test func anotherProcessWasQuicker() async throws {
     say(words: 3, as: 1)
     journal.finish(try #require(journal.leftOver(now: .now + 60).first))
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     try await until { !outcomes.isEmpty }
     #expect(outcomes == [1: "dropped"])
   }
@@ -202,7 +204,7 @@ final class WriterTests {
   }
 
   @Test func readsAgainAfterAnError() async throws {
-    writer.load { BrokenReader(readsThatFail: 1) }
+    writer.load("ultra") { BrokenReader(readsThatFail: 1) }
     say(words: 3, as: 1)
     try await until { !outcomes.isEmpty }
     #expect(outcomes == [1: "w1 w2 w3"])
@@ -210,11 +212,11 @@ final class WriterTests {
 
   /// iOS can take the model away while the keyboard is not in use.
   @Test func aModelThatNoLongerReadsIsLoadedAgain() async throws {
-    writer.load { BrokenReader(readsThatFail: .max) }
+    writer.load("ultra") { BrokenReader(readsThatFail: .max) }
     say(words: 3, as: 1)
     say(words: 2, as: 2)
     try await until { outcomes == [1: "failed"] && writer.model == .unknown }
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     try await until { outcomes.count == 2 }
     #expect(outcomes[2] == "w1 w2", "its sound was lost with the model")
     try leaveBehind()
@@ -226,7 +228,7 @@ final class WriterTests {
   @Test func triesOnlyThreeTimesToReadWhatWasLeftBehind() async throws {
     say(words: 3, as: 1)
     for _ in 0..<6 {
-      writer.load { BrokenReader(readsThatFail: .max) }
+      writer.load("ultra") { BrokenReader(readsThatFail: .max) }
       try await until { writer.model == .ready || writer.model == .unknown }
       writer.readLeftOver()
       try await until { !writer.isFinishing }
@@ -236,10 +238,36 @@ final class WriterTests {
     #expect(journal.leftOver().count == 1, "the sound has to stay until there is a text")
   }
 
+  @Test func anotherModelTakesOverBetweenTwoDictations() async throws {
+    let loaded = Mutex<[String]>([])
+    func load(_ name: String) {
+      writer.load(name) {
+        loaded.withLock { $0.append(name) }
+        return FakeReader()
+      }
+    }
+    load("ultra")
+    try await until { writer.model == .ready }
+    load("ultra")
+    #expect(writer.model == .ready)
+    writer.begin(1)
+    writer.add(FakeReader.sound(words: 3), rate: 16_000, to: 1)
+    load("nano")
+    #expect(writer.model == .ready, "the operator speaks")
+    writer.end(1)
+    try await until { !outcomes.isEmpty }
+    load("nano")
+    try await until { writer.model == .ready }
+    say(words: 4, as: 2)
+    try await until { outcomes.count == 2 }
+    #expect(outcomes == [1: FakeReader.text(words: 3), 2: FakeReader.text(words: 4)])
+    #expect(loaded.withLock { $0 } == ["ultra", "nano"])
+  }
+
   /// The storage is full for a moment, or iOS grants access to the folder a little late.
   @Test(arguments: [true, false])
   func soundThatCannotBeKeptAtOnceIsNotLost(isOnlyTheEnd: Bool) async throws {
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     let sound = FakeReader.sound(words: 30), pieces = stride(from: 0, to: sound.count, by: 1_600).map { sound[$0...].prefix(1_600) }
     let folder = try folder.folder("journal")
     func allow(_ isAllowed: Bool) throws {
@@ -275,7 +303,7 @@ final class WriterTests {
   }
 
   @Test func soundThatCannotBeKeptIsAProblemTheOperatorHearsOf() async throws {
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     let journal = try folder.folder("journal")
     try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journal.path)
     say(words: 3, as: 1)
@@ -286,7 +314,7 @@ final class WriterTests {
 
   @Test func anEndingIsNotedFromTheTapToTheText() async throws {
     func endings() -> Int { ModelGuard(folder, system: "").endings }
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     try await until { writer.model == .ready }
     for end in [writer.end, writer.cancel] {
       writer.begin(1)
@@ -303,7 +331,7 @@ final class WriterTests {
   @Test func onlyATextForgivesEarlierEndings() async throws {
     func endings() -> Int { ModelGuard(folder, system: "").endings }
     ModelGuard(folder, system: "", process: 1_000_001).began(.dictating)
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     try await until { writer.model == .ready }
     writer.begin(1)
     writer.end(1)
@@ -313,14 +341,14 @@ final class WriterTests {
     #expect(endings() == 0)
   }
 
-  /// iOS ends a keyboard that takes too much memory. The text is worth that risk, a preview is not.
+  /// iOS ends a keyboard that takes too much memory. The text is worth that risk, a guess is not.
   @Test func withLittleMemoryThereIsATextButNoPreview() async throws {
     let memory = Mutex(Memory(used: 20, peak: 20, left: 157, neuralEngine: 600))
     let writer = Self.makeWriter(folder) { memory.withLock { $0 } }
     var text: String?
     writer.onEnd = { text = Self.words($1) }
     nonisolated(unsafe) let reader = FakeReader()
-    writer.load { reader }
+    writer.load("ultra") { reader }
     try await until { writer.model == .ready }
 
     memory.withLock { $0.left = 25 }
@@ -335,7 +363,7 @@ final class WriterTests {
   // MARK: Events
 
   @Test func eventsHoldNumbersAndNoWords() async throws {
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     say(words: 8, as: 1)
     try await until { outcomes.count == 1 }
     let events = try events()

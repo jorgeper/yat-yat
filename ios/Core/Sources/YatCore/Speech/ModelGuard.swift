@@ -25,6 +25,7 @@ public final class ModelGuard: Sendable {
 
   /// What a keyboard needs at least: MB that iOS allows, MB that are left, and GB of free storage.
   fileprivate static let needed = (limit: 131.0, left: 60.0, storage: 3.0)
+  public static var neededStorage: Double { needed.storage }
 
   /// Loads the model and reads once, if the measurements allow it.
   func load(_ makeReader: () throws -> any SpeechReader) throws -> any SpeechReader {
@@ -47,7 +48,7 @@ public final class ModelGuard: Sendable {
     }
   }
 
-  /// For a preview. The text itself is worth the risk.
+  /// For a guess while the operator speaks. The text itself is worth the risk.
   func hasRoomForRead() -> Bool { memory().left.map { $0 >= 26 } ?? true }
 
   // MARK: Measurements
@@ -83,7 +84,7 @@ public final class ModelGuard: Sendable {
     guard let limit = loading.limit, let left = loading.left else { return nil }
     if limit < Self.needed.limit { return .limitTooLow(limit) }
     if left < Self.needed.left { return .memoryFull(left) }
-    if loading.freeStorage < Self.needed.storage { return .storageFull(loading.freeStorage) }
+    if loading.freeStorage < Self.needed.storage, !activity.withLock(\.insists) { return .storageFull(loading.freeStorage) }
     return loading.isCacheWritable ? nil : .cacheNotWritable
   }
 
@@ -102,6 +103,8 @@ public final class ModelGuard: Sendable {
     var isHidden = false
     /// Loading showed that the model lies in the wrong place. Trying this again takes long and helps only rarely.
     var refusal: Refusal?
+    /// The operator wants to try it although storage is short. A model that iOS has prepared before needs none.
+    var insists = false
 
     /// What an ending would count for. While the model loads, a dictation only waits for it and is not at fault.
     var phase: Phase? { isHidden ? nil : running.contains(.loading) ? .loading : running.first }
@@ -171,6 +174,7 @@ public final class ModelGuard: Sendable {
   public func forgive() {
     change { activity, entries in
       activity.refusal = nil
+      activity.insists = true
       entries = []
     }
   }
@@ -194,18 +198,18 @@ public final class ModelGuard: Sendable {
   }
 }
 
-/// For the operator, after "The speech model does not work: ".
+/// For the operator. The key has room for two short lines.
 extension ModelGuard.Refusal: CustomStringConvertible {
   public var description: String {
     switch self {
-    case .limitTooLow(let limit): "this iPhone gives a keyboard \(Int(limit)) MB of memory, and it needs \(Int(ModelGuard.needed.limit))."
-    case .memoryFull(let left): "only \(Int(left)) MB of memory are left for the keyboard, and it needs \(Int(ModelGuard.needed.left))."
+    case .limitTooLow(let limit): "iOS allows \(Int(limit)) MB of memory, it needs \(Int(ModelGuard.needed.limit))"
+    case .memoryFull(let left): "\(Int(left)) MB of memory are free, it needs \(Int(ModelGuard.needed.left))"
     case .storageFull(let free):
-      "the iPhone has \(free.formatted(.number.precision(.fractionLength(1)))) GB of free storage, and it needs \(Int(ModelGuard.needed.storage))."
-    case .cacheNotWritable: "iOS does not let the keyboard keep the prepared model."
+      "\(free.formatted(.number.precision(.fractionLength(1)))) GB of storage are free, it needs \(Int(ModelGuard.needed.storage))"
+    case .cacheNotWritable: "iOS does not let it keep the speech model"
     case .notOnNeuralEngine(let grown, let neuralEngine):
-      "it should lie on the Neural Engine, but \(Int(neuralEngine)) MB are there and \(Int(grown)) MB in the keyboard."
-    case .endedTwice(let phase): "iOS ended the keyboard twice in a row while it was \(phase.rawValue). It pauses for a day."
+      "Not on the Neural Engine: \(Int(neuralEngine)) MB there, \(Int(grown)) MB here"
+    case .endedTwice(let phase): "iOS ended the keyboard twice while \(phase.rawValue)"
     }
   }
 }

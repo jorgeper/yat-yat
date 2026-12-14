@@ -9,6 +9,9 @@ public struct Word: Equatable, Sendable {
     self.start = start
     self.end = end
   }
+
+  /// Without signs and capital letters.
+  var plain: String { Typing.plain(text) }
 }
 
 /// Anything that turns at most `Parakeet.maxSamples` of sound into words.

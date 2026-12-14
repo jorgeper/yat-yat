@@ -11,16 +11,17 @@ public actor Recognizer {
   public init() {}
 
   public func load(_ makeReader: @Sendable () throws -> any SpeechReader) throws {
-    if reader == nil { reader = try autoreleasepool { try makeReader() } }
+    reader = nil  // two at once could be too much for a keyboard
+    reader = try autoreleasepool { try makeReader() }
   }
 
   /// The dictations stay, and go on after the next load.
   public func unload() { reader = nil }
 
   /// Adds sound to a dictation and reads what it has so far. After an error, the sound is still there.
-  public func preview(_ id: UUID, adding sound: [Float]) throws -> Transcript.Preview {
+  public func guess(_ id: UUID, adding sound: [Float]) throws -> String {
     transcripts[id, default: Transcript()].append(sound)
-    return try transcripts[id]!.preview(with: loadedReader())
+    return try transcripts[id]!.guess(with: loadedReader())
   }
 
   /// Adds the last sound and returns the whole text. After an error, call it again without new sound.

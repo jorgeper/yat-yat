@@ -18,8 +18,10 @@ public enum Sound {
   ///
   /// The level is for raw sound from an iPhone. Another project measured 0.001 for a quiet room and 0.0019 for a quiet
   /// word. Question Q9 of the design checks it on this phone.
-  static func isSilent(_ sound: ArraySlice<Float>) -> Bool {
-    sound.count < samples(0.3) || loudestLevel(in: sound) < 0.0013
+  ///
+  /// `room` is how loud the pauses were before. For the noise of a room, Parakeet has written a whole sentence in Spanish.
+  static func isSilent(_ sound: ArraySlice<Float>, room: Float = 0) -> Bool {
+    sound.count < samples(0.3) || loudestLevel(in: sound) < max(0.0013, room)
   }
 
   /// Of any 100 ms. A single loud sample, such as a click, counts little.

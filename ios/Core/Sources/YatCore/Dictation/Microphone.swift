@@ -1,4 +1,4 @@
-/// Something that records. The keyboard records through a web page, the app with the microphone itself.
+/// Something that records: the web page in the keyboard, or a stand-in for it in the tests.
 ///
 /// Every recording has a number. All events carry it, so a late event of an old recording is recognized.
 ///
@@ -30,5 +30,7 @@ public enum MicrophoneFailure: Equatable, Sendable {
   case notAllowed
   /// This system offers no way to record, as in Lockdown Mode.
   case unavailable
+  /// A call or another app uses the microphone, and iOS gives this one only silence.
+  case taken
   case other(String)
 }

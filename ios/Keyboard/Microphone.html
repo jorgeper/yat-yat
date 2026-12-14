@@ -7,7 +7,7 @@
 // Every recording has a number, and every message carries it. `wanted` is the recording that the keyboard wants
 // now, 0 for none. Opening a microphone takes up to a second, so `wanted` is checked after each wait.
 let wanted = 0
-let current = null       // {n, stream, context, node, screenLock, onBuffer}
+let current = null       // {n, stream, context, node, screen}
 let lastSignOfLife = 0
 
 const send = (type, n, values) => webkit.messageHandlers.microphone.postMessage({type, n, ...values})
@@ -27,34 +27,36 @@ async function startRecording(n) {
   wanted = n
   signOfLife()
   if (current) close(current, 'replaced')
+  // Keeps the screen on. A second later, iOS no longer sees the tap behind this and refuses it.
+  const screen = navigator.wakeLock?.request('screen')
+  screen?.then(() => send('screen', n, {staysOn: true}), error => send('screen', n, {staysOn: false, reason: error.name}))
   let stream, context
   try {
     context = new AudioContext()
-    stream = await navigator.mediaDevices.getUserMedia({audio: {
-      channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false}})
+    // Without echo cancellation, an iPhone Duo delivers silence: at most 0.0002, where speech reaches 0.9 with it.
+    stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true}})
     step('stream')
+    if (stream.getAudioTracks()[0].muted) throw {name: 'taken'}
     if (wanted === n) await context.resume()
     step('context')
   } catch (error) {
-    release(stream, context)
+    release(stream, context, screen)
     return send('failed', n, {reason: error.name})
   }
   if (wanted !== n) {
-    release(stream, context)
+    release(stream, context, screen)
     return send('closed', n, {reason: 'stopped while opening'})
   }
   const [track] = stream.getAudioTracks()
   const node = context.createScriptProcessor(2048, 1, 1)
-  const recording = current = {n, stream, context, node}
+  const recording = current = {n, stream, context, node, screen}
   node.onaudioprocess = ({inputBuffer}) => {
     send('sound', n, {rate: inputBuffer.sampleRate, samples: encode(inputBuffer.getChannelData(0))})
-    recording.onBuffer?.()
   }
   context.createMediaStreamSource(stream).connect(node)
   node.connect(context.destination)
   track.onended = () => close(recording, 'microphone ended')
-  send('opened', n, {steps, device: track.label, muted: track.muted})
-  keepScreenOn(recording)
+  send('opened', n, {steps, device: track.label})
 }
 
 async function stopRecording(n) {
@@ -62,8 +64,7 @@ async function stopRecording(n) {
   wanted = 0
   const recording = current
   if (recording?.n !== n) return       // still opening: startRecording closes it
-  // The last syllable is in a buffer that is not full yet.
-  await Promise.race([new Promise(done => recording.onBuffer = done), wait(250)])
+  await wait(200)                      // the last syllable is still on its way here
   close(recording, 'stopped')
 }
 
@@ -71,25 +72,14 @@ function close(recording, reason) {
   if (current !== recording) return
   current = null
   recording.node.onaudioprocess = null
-  recording.screenLock?.release()
-  release(recording.stream, recording.context)
+  release(recording.stream, recording.context, recording.screen)
   send('closed', recording.n, {reason})
 }
 
-function release(stream, context) {
+function release(stream, context, screen) {
   stream?.getTracks().forEach(track => { track.onended = null; track.stop() })
   context?.close().catch(() => {})
-}
-
-// Nothing depends on this. It is here to learn whether a keyboard can keep an iPhone's screen on.
-async function keepScreenOn(recording) {
-  try {
-    recording.screenLock = await navigator.wakeLock.request('screen')
-    if (current !== recording) recording.screenLock.release()
-    send('screen', recording.n, {staysOn: true, reason: ''})
-  } catch (error) {
-    send('screen', recording.n, {staysOn: false, reason: error.name})
-  }
+  screen?.then(lock => lock.release(), () => {})
 }
 
 function encode(samples) {

@@ -60,11 +60,11 @@ final class ViewsOnScreenTests {
     #expect(timesLeft == 1)
   }
 
+  /// As when another app opens and takes over the keyboard's scene. The old view still has its window then.
   @Test func leavesAlthoughIOSForgotToReportAnOlderView() async throws {
-    let forgotten = show()
-    let newer = show()
-    forgotten.view.removeFromSuperview()
+    let forgotten = show(), newer = show()
     hide(newer)
+    #expect(forgotten.view.isOnScreen && views.current == nil)
     try await Task.sleep(for: .seconds(0.8))
     #expect(timesLeft == 1)
   }
@@ -77,19 +77,8 @@ final class ViewsOnScreenTests {
     #expect(timesLeft == 1)
   }
 
-  @Test func goesBackToAnOlderViewThatIsStillThere() async throws {
-    let older = show(), newer = show()
-    var used: UIViewController?
-    views.onChange = { used = $0 }
-    hide(newer)
-    #expect(used === older)
-    try await Task.sleep(for: .seconds(0.8))
-    #expect(timesLeft == 0)
-  }
-
   @Test func aLateReportDoesNotEndTheNextView() async throws {
     let forgotten = show(), last = show()
-    forgotten.view.removeFromSuperview()
     hide(last)
     try await Task.sleep(for: .seconds(0.2))
     views.willDisappear(forgotten)

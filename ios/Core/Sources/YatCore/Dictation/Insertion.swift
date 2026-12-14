@@ -7,13 +7,18 @@ public enum Insertion {
     /// The text in front of the cursor. iOS can leave it out or cut it off.
     public var before: String?
     public var after: String?
-    public var isSearchOrAddress: Bool
+    public var isOneLine: Bool
+    /// False when the field has text and does not report it, or when some of it is selected and would be replaced.
+    public var isReadable: Bool
 
-    public init(before: String?, after: String?, isSearchOrAddress: Bool = false) {
+    public init(before: String?, after: String?, isOneLine: Bool = false, isReadable: Bool = true) {
       self.before = before
       self.after = after
-      self.isSearchOrAddress = isSearchOrAddress
+      self.isOneLine = isOneLine
+      self.isReadable = isReadable
     }
+
+    var isEmpty: Bool { isReadable && (before ?? "").isEmpty && (after ?? "").isEmpty }
   }
 
   /// The dictated text as it goes into the field.
@@ -32,7 +37,7 @@ public enum Insertion {
     let next = after.drop(while: \.isWhitespace)
     let isBeforeSentence = next.first?.isUppercase == true && smallWords.contains(firstWord(of: next))
     let goesOn = !next.isEmpty && !isBeforeSentence
-    if isRepeated || endsInFullStop && (goesOn || field.isSearchOrAddress) { text.removeLast() }
+    if isRepeated || endsInFullStop && (goesOn || field.isOneLine) { text.removeLast() }
 
     // Only the first letter gets small, because "IT" is not "it". "a" is not on the list, because it is an article only
     // before a space: "a dog", but "Option A."

@@ -4,11 +4,11 @@ import YatCore
 struct InsertionTests {
   struct Case: Sendable {
     let field: String, dictated: String, result: String
-    let isSearchOrAddress: Bool
+    let isOneLine: Bool
 
     /// "|" in `field` is the cursor, and `result` is what the operator sees afterwards.
-    init(_ field: String, _ dictated: String, _ result: String, isSearchOrAddress: Bool = false) {
-      (self.field, self.dictated, self.result, self.isSearchOrAddress) = (field, dictated, result, isSearchOrAddress)
+    init(_ field: String, _ dictated: String, _ result: String, isOneLine: Bool = false) {
+      (self.field, self.dictated, self.result, self.isOneLine) = (field, dictated, result, isOneLine)
     }
   }
 
@@ -19,7 +19,7 @@ struct InsertionTests {
     for nothing in [nil, ""] {
       let field = Insertion.Field(
         before: parts[0].isEmpty ? nothing : parts[0], after: parts[1].isEmpty ? nothing : parts[1],
-        isSearchOrAddress: example.isSearchOrAddress)
+        isOneLine: example.isOneLine)
       #expect(parts[0] + Insertion.text(example.dictated, into: field) + parts[1] == example.result)
     }
   }
@@ -58,8 +58,8 @@ struct InsertionTests {
     Case("| und mehr", "Äpfel usw.", "Äpfel usw. und mehr"),
     Case("| are good", "Apples etc. and pears.", "Apples etc. and pears are good"),
     Case("| is new", "Version 3.5.", "Version 3.5 is new"),
-    Case("|", "Weather in Berlin.", "Weather in Berlin", isSearchOrAddress: true),
-    Case("|", "How old is Berlin?", "How old is Berlin?", isSearchOrAddress: true),
+    Case("|", "Weather in Berlin.", "Weather in Berlin", isOneLine: true),
+    Case("|", "How old is Berlin?", "How old is Berlin?", isOneLine: true),
     Case("I came home. | It was late.", "I was tired.", "I came home. I was tired. It was late."),
     Case("| Äpfel sind gut.", "Rote.", "Rote Äpfel sind gut."),
     Case("| IT is slow.", "Our.", "Our IT is slow."),

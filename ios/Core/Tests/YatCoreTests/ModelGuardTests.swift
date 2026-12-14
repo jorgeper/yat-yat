@@ -55,6 +55,15 @@ struct ModelGuardTests {
     #expect(loads.withLock { $0 } == 2)
   }
 
+  /// iOS may need none any more, and only the operator can decide to try.
+  @Test func storageIsNoReasonAfterASecondTap() {
+    let keyboard = ModelGuard(noFolder, system: "")
+    let phone = Surroundings(limit: 177, left: 150, freeStorage: 2.9, isCacheWritable: true)
+    #expect(keyboard.refusal(before: phone) == .storageFull(2.9))
+    keyboard.forgive()
+    #expect(keyboard.refusal(before: phone) == nil)
+  }
+
   @Test func aModelThatDoesNotFitIsNotLoaded() {
     let keyboard = ModelGuard(noFolder, system: "") { Memory(used: 27, peak: 27, left: 50, neuralEngine: 0) }
     #expect(throws: Refusal.limitTooLow(77)) {

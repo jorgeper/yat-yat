@@ -10,6 +10,10 @@ import UIKit
 /// | Home, lock, another app | yes | yes | yes |
 /// | The keyboard is swiped away, or our globe key | yes | not always | yes |
 /// | The host app ends | never | never | yes |
+/// | Another app opens over the first | not always | not always | not always |
+///
+/// In the last case, the keyboard of the next app can take over the scene. The old view then keeps its window, as if it
+/// were still on the screen. So only the newest view counts.
 @MainActor
 final class ViewsOnScreen {
   /// Another view is in use now.
@@ -19,8 +23,8 @@ final class ViewsOnScreen {
   /// iOS replaces a controller by hiding the old one first. Only after this time without one, the operator has left.
   private static let replacing = Duration.seconds(0.5)
 
-  private var controllers: [UIInputViewController] = []
-  /// When the last view went away. Nil while there is one, and when the operator has left.
+  private(set) var current: UIInputViewController?
+  /// When the view went away. Nil while there is one, and when the operator has left.
   private var emptySince: ContinuousClock.Instant?
 
   init() {
@@ -28,25 +32,19 @@ final class ViewsOnScreen {
       self, selector: #selector(sceneDisconnected), name: UIScene.didDisconnectNotification, object: nil)
   }
 
-  var current: UIInputViewController? { controllers.last }
-
   func appeared(_ controller: UIInputViewController) {
     leaveWhenDue()
     emptySince = nil
-    controllers.removeAll { $0 === controller || $0.viewIfLoaded?.isOnScreen != true }
-    controllers.append(controller)
+    current = controller
     onChange(controller)
   }
 
-  func willDisappear(_ controller: UIInputViewController) { remove(controller) }
+  func willDisappear(_ controller: UIInputViewController) { if controller === current { currentIsGone() } }
 
-  @objc private func sceneDisconnected() { remove(nil) }
+  @objc private func sceneDisconnected() { if let current, current.viewIfLoaded?.isOnScreen != true { currentIsGone() } }
 
-  private func remove(_ controller: UIInputViewController?) {
-    let last = current
-    controllers.removeAll { $0 === controller || $0.viewIfLoaded?.isOnScreen != true }
-    guard current !== last else { return }
-    if let current { return onChange(current) }
+  private func currentIsGone() {
+    current = nil
     emptySince = .now
     Task {
       try? await Task.sleep(for: Self.replacing)

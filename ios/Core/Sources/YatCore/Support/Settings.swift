@@ -14,8 +14,22 @@ public struct Settings: Sendable {
     nonmutating set { change { $0.mayUseMicrophone = newValue } }
   }
 
+  /// The folder of the speech model. Parakeet Ultra makes the fewest mistakes of NVIDIA's models, in German and English.
+  public var model: String {
+    get { values.model ?? "ultra" }
+    nonmutating set { change { $0.model = newValue } }
+  }
+
+  /// How the keys look. Nil for the standard.
+  public var theme: String? {
+    get { values.theme }
+    nonmutating set { change { $0.theme = newValue } }
+  }
+
   private struct Values: Codable {
     var mayUseMicrophone: Bool?
+    var model: String?
+    var theme: String?
   }
 
   private var values: Values {

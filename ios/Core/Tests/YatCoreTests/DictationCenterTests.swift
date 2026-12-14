@@ -25,9 +25,11 @@ struct DictationCenterTests {
     writer = Writer(events: events, journal: Journal(folder), modelGuard: ModelGuard(folder, system: ""))
   }
 
-  private func makeCenter(quiet: Duration = .seconds(60), lost: Duration = .seconds(60), longest: Duration = .seconds(60)) -> DictationCenter {
+  private func makeCenter(
+    quiet: Duration = .seconds(60), lost: Duration = .seconds(60), silent: Duration = .seconds(60), longest: Duration = .seconds(60)
+  ) -> DictationCenter {
     var limits = DictationCenter.Limits()
-    (limits.quiet, limits.lost, limits.longest) = (quiet, lost, longest)
+    (limits.quiet, limits.lost, limits.silent, limits.longest) = (quiet, lost, silent, longest)
     return DictationCenter(microphone: microphone, writer: writer, events: events, limits: limits)
   }
 
@@ -62,7 +64,7 @@ struct DictationCenterTests {
     let center = makeCenter()
     var text: String?
     writer.onEnd = { if case .text(_, let words) = $1 { text = words } }
-    writer.load { FakeReader() }
+    writer.load("ultra") { FakeReader() }
     let sound = FakeReader.sound(words: 5).map { $0 < 0.01 ? 0 : $0 }
     center.tap()
     for start in stride(from: 0, to: sound.count, by: 1_600) {
@@ -114,10 +116,22 @@ struct DictationCenterTests {
     #expect(center.phase == .starting)
   }
 
+  @Test func impatientTapsChangeNothing() throws {
+    let center = makeCenter()
+    for _ in 0..<3 { center.tap() }
+    #expect(center.phase == .starting)
+    #expect(center.recording == 1)
+    #expect(microphone.stopped.isEmpty)
+    microphone.send(sound)
+    for _ in 0..<3 { center.tap() }
+    #expect(center.phase == .stopping)
+    #expect(try stopReasons() == ["tap"])
+  }
+
   @Test func aRefusalAfterACancelIsNotShown() {
     let center = makeCenter()
     center.tap()
-    center.tap()
+    center.cancel()
     microphone.send(.failed(.other("test")))
     #expect(center.phase == .ready)
   }
@@ -129,7 +143,7 @@ struct DictationCenterTests {
     center.tap()
     microphone.send(.closed(reason: "stopped"))
     center.tap()
-    center.tap()
+    center.cancel()
     #expect(center.phase == .stopping)
     microphone.send(.closed(reason: "stopped while opening"))
     #expect(center.phase == .ready)
@@ -141,19 +155,19 @@ struct DictationCenterTests {
     let center = makeCenter()
     center.cancel()
     #expect(microphone.stopped.isEmpty)
-    for isCancelled in [true, false] {
+    for end in [[center.cancel], [center.tap, center.cancel], [center.tap]] {
       center.tap()
       #expect(!writer.canUndo, "the next dictation has begun")
       microphone.send(sound)
-      if isCancelled { center.cancel() } else { center.tap() }
-      center.cancel()  // too late to change anything
+      for tap in end { tap() }  // ✕ counts as long as it is there
       microphone.send(.closed(reason: "stopped"))
+      center.cancel()  // too late to change anything
       #expect(center.phase == .ready)
-      #expect(writer.canUndo == isCancelled)
-      #expect(writer.isFinishing != isCancelled)
+      #expect(writer.canUndo == (end.count == 2 || end.count == 1 && center.recording == 1))
+      #expect(writer.isFinishing != writer.canUndo)
     }
-    #expect(microphone.stopped == [1, 2])
-    #expect(try stopReasons() == ["cancelled", "tap"])
+    #expect(microphone.stopped == [1, 2, 3])
+    #expect(try stopReasons() == ["cancelled", "tap", "tap"])
   }
 
   @Test func hidingTheKeyboardStopsTheRecording() throws {
@@ -187,6 +201,30 @@ struct DictationCenterTests {
     try await until { center.phase == .stopping }
     #expect(microphone.stopped == [1])
     #expect(try stopReasons() == ["no sound arrives"])
+  }
+
+  /// A room is never quite silent.
+  @Test func onlyAVoiceKeepsTheMicrophoneOpen() async throws {
+    let center = makeCenter(silent: .milliseconds(200))
+    center.tap()
+    microphone.send(sound)
+    for level in [0.1, 0.001] as [Float] {
+      try await Task.sleep(for: .milliseconds(300))
+      microphone.send(.sound([Float](repeating: level, count: 480), rate: 48_000))
+      center.checkForSound()
+      #expect(center.phase == (level == 0.1 ? .listening : .stopping))
+    }
+    #expect(try stopReasons() == ["nobody speaks"])
+  }
+
+  /// Who comes back may have allowed it meanwhile.
+  @Test func leavingEndsARefusal() {
+    let center = makeCenter()
+    center.tap()
+    microphone.send(.failed(.notAllowed))
+    #expect(center.phase == .refused(.notAllowed))
+    center.hidden()
+    #expect(center.phase == .ready)
   }
 
   @Test func theLongestDictationEnds() async throws {

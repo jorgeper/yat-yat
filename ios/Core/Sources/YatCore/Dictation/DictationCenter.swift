@@ -22,6 +22,8 @@ public final class DictationCenter {
     public var quiet = Duration.seconds(1)
     /// Without sound for this long, the dictation ends with what was heard.
     public var lost = Duration.seconds(6)
+    /// Without a voice for this long, the operator has forgotten the microphone.
+    public var silent = Duration.seconds(60)
     public var longest = Duration.seconds(600)
     public init() {}
   }
@@ -41,8 +43,9 @@ public final class DictationCenter {
   @ObservationIgnored public private(set) var recording = 0
   @ObservationIgnored private var asked = ContinuousClock.now
   @ObservationIgnored private var lastSound = ContinuousClock.now
+  @ObservationIgnored private var lastVoice = ContinuousClock.now
   /// What the running recording was like so far. Nil until its first sound.
-  @ObservationIgnored private var summary: (seconds: Double, loudest: Float)?
+  @ObservationIgnored private var summary: (seconds: Double, loudest: Float, quietest: Float)?
   @ObservationIgnored private var isCancelled = false
   @ObservationIgnored private var watch: Task<Void, Never>?
 
@@ -58,22 +61,22 @@ public final class DictationCenter {
   public func tap() {
     switch phase {
     case .ready, .refused: start()
-    case .starting: cancel()
     case .listening, .interrupted: stop(because: "tap")
-    case .stopping: break
+    case .starting, .stopping: break  // out of impatience. Who does not want it any more has ✕
     }
   }
 
   /// The operator does not want the text of this dictation.
   public func cancel() {
-    guard isRecording, phase != .stopping else { return }
+    guard isRecording else { return }
     isCancelled = true
     stop(because: "cancelled")
   }
 
   /// The keyboard left the screen. iOS takes the microphone away then, so the dictation ends here.
   public func hidden() {
-    if isRecording, phase != .stopping { stop(because: "hidden") }
+    stop(because: "hidden")
+    if case .refused = phase { phase = .ready }  // the operator may have gone to allow the microphone
   }
 
   public var isRecording: Bool {
@@ -93,7 +96,9 @@ public final class DictationCenter {
     microphone.start(recording)
   }
 
-  private func stop(because reason: String) {
+  /// The dictation is over, and its text follows.
+  public func stop(because reason: String) {
+    guard isRecording, phase != .stopping else { return }
     phase = .stopping
     log("mic.stop", ["reason": .text(reason)])
     microphone.stop(recording)
@@ -109,6 +114,7 @@ public final class DictationCenter {
     case .closed(let reason):
       log("mic.closed", [
         "reason": .text(reason), "seconds": .number(summary?.seconds ?? 0), "loudest": .number(Double(summary?.loudest ?? 0)),
+        "quietest": .number(Double(summary?.quietest ?? 0)),
       ])
       end(.ready)
     case .failed(let failure):
@@ -126,14 +132,18 @@ public final class DictationCenter {
     var summary = summary ?? begin()
     summary.seconds += Double(samples.count) / rate
     summary.loudest = max(summary.loudest, loudest)
+    summary.quietest = min(summary.quietest, loudest)
+    // On the iPhone, the softest of 78 dictations reached 0.24.
+    if loudest > 0.02 { lastVoice = .now }
     self.summary = summary
     if phase == .starting || phase == .interrupted { phase = .listening }
     level = Self.loudness(samples)
   }
 
-  private func begin() -> (seconds: Double, loudest: Float) {
+  private func begin() -> (seconds: Double, loudest: Float, quietest: Float) {
     log("mic.first_sound", ["ms": .number(((ContinuousClock.now - asked) / .milliseconds(1)).rounded())])
     listeningSince = .now
+    lastVoice = .now
     watch = Task { [weak self, limits] in
       while !Task.isCancelled {
         try? await Task.sleep(for: limits.quiet / 4)
@@ -141,14 +151,16 @@ public final class DictationCenter {
         checkForSound()
       }
     }
-    return (0, 0)
+    return (0, 0, 1)
   }
 
-  private func checkForSound() {
+  func checkForSound() {
     guard phase == .listening || phase == .interrupted else { return }
     let silence = ContinuousClock.now - lastSound
     if silence > limits.lost {
       stop(because: "no sound arrives")
+    } else if ContinuousClock.now - lastVoice > limits.silent {
+      stop(because: "nobody speaks")
     } else if ContinuousClock.now - asked > limits.longest {
       stop(because: "longest dictation")
     } else if silence > limits.quiet {

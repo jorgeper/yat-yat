@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import os
 
-/// What happened, one line of JSON per event, for the diagnostics in the app and on the Mac.
+/// What happened, one line of JSON per event. `script/events` fetches them and reads them on the Mac.
 ///
 /// Never write dictated text or text from the host app here.
 public final class Events: Sendable {

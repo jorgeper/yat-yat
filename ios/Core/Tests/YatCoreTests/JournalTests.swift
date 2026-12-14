@@ -231,6 +231,33 @@ struct JournalTests {
     #expect(app.waiting().isEmpty)
   }
 
+  /// The words can be private, and nobody needs them any more.
+  @Test func onlyTheMarkOfAFinishedTextStays() throws {
+    let id = try dictate()
+    keyboard.note(Typing(), of: id)
+    try keyboard.store("Good morning.", for: id)
+    keyboard.finish(id)
+    #expect(try files() == ["\(id.uuidString).done"])
+    app.note(Typing(), of: id)  // from a process that was frozen
+    #expect(try files() == ["\(id.uuidString).done"])
+    try app.store("Good morning.", for: id)
+    try Data().write(to: file(id, "typing"))  // frozen between its look at the mark and its note
+    app.cleanUp()
+    #expect(try files() == ["\(id.uuidString).done"])
+  }
+
+  /// iOS has ended the keyboard, and the next process goes on in the text field with the note.
+  @Test func theNoteOfATextThatWaitsStays() throws {
+    let id = try dictate()
+    var typing = Typing()
+    for _ in 1...2 { _ = typing.guess("Good morning", in: .init(before: "Dear Anna, ", after: "")) }
+    #expect(typing != Typing())
+    keyboard.note(typing, of: id)
+    try keyboard.store("Good morning.", for: id)
+    app.cleanUp()
+    #expect(app.waiting().first?.typing == typing)
+  }
+
   // MARK: Cleaning up
 
   @Test func nothingStaysLongerThanSevenDays() throws {
@@ -313,8 +340,8 @@ struct JournalTests {
     for _ in 0..<10 {
       for number in 0..<50 {
         let id = UUID()
-        try keyboard.store("\(number)", for: id)
         keyboard.finish(id)
+        try app.store("\(number)", for: id)  // from a process that was frozen
       }
       async let cleaned: Void = app.cleanUp(now: .now + 8 * day)
       for _ in 0..<1000 where try !files().isEmpty { #expect(keyboard.waiting().isEmpty) }

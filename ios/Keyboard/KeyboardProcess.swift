@@ -20,6 +20,8 @@ final class KeyboardProcess {
   /// When the newest view appeared. Nil before the first one.
   private var appearedAt: ContinuousClock.Instant?
   private var lookingAround: Task<Void, Never>?
+  /// The model that this process uses, or has tried to.
+  private var model: String?
 
   private init() {
     events = Events(process: "keyboard", in: folder)
@@ -30,10 +32,13 @@ final class KeyboardProcess {
     microphone = WebMicrophone(events: events, source: WebMicrophone.page(in: folder)) { await KeyboardProcess.shared.obstacle() }
     center = DictationCenter(microphone: microphone, writer: writer, events: events)
     delivery = Delivery(events: events, journal: journal) { [views] in views.current }
+    writer.onGuess = { [weak self] in self?.heard($0, $1, $2) }
     writer.onEnd = { [delivery] in delivery.ended($0, $1) }
     views.onChange = { [microphone] in microphone.move(to: $0.view) }
     views.onLeave = { [weak self] in self?.left() }
   }
+
+  func willAppear(_ controller: KeyboardViewController) { controller.dress(settings) }
 
   func appeared(_ controller: KeyboardViewController) {
     if appearedAt == nil { logStart() }
@@ -41,7 +46,10 @@ final class KeyboardProcess {
     let wasHidden = views.current == nil
     views.appeared(controller)
     if wasHidden {
-      events.log("keyboard.shown", ["full_access": .flag(controller.hasFullAccess)])
+      events.log("keyboard.shown", [
+        "full_access": .flag(controller.hasFullAccess), "views": .number(Double(KeyboardViewController.withKeys)),
+        "used_mb": .number(Memory.now().used.rounded()),
+      ])
       modelGuard.returned()
       lookingAround?.cancel()
       lookingAround = Task { await lookAround() }
@@ -64,6 +72,7 @@ final class KeyboardProcess {
   private func lookAround() async {
     while !Task.isCancelled {
       if writer.model == .unknown { loadModel() }
+      (views.current as? KeyboardViewController)?.dress(settings)  // in the first moments, iOS can deny the folder
       writer.readLeftOver()
       delivery.refresh()
       try? await Task.sleep(for: .seconds(2))
@@ -72,44 +81,87 @@ final class KeyboardProcess {
 
   // MARK: What the operator taps
 
-  /// The big button.
+  /// The wide key.
   func tapped(_ controller: KeyboardViewController) {
     if views.current !== controller { appeared(controller) }  // who can touch it has not left, whatever iOS reported
-    center.tap()
-    if center.phase == .starting { delivery.began(center.recording) }
+    if case .failed = writer.model, !center.isRecording {
+      modelGuard.forgive()
+    } else {
+      let last = center.recording
+      center.tap()
+      if center.recording != last { delivery.began(center.recording) }
+    }
     loadModel()
   }
 
-  func chose(_ offer: Status.Offer) {
+  func cancel() {
+    delivery.cancelled(center.recording)
+    center.cancel()
+  }
+
+  func accept(_ offer: KeyRow.Offer) {
     switch offer {
     case .undo: writer.undo()
-    case .insert, .insertAgain: delivery.insert()
-    case .discard: delivery.discard()
-    case .tryAgain:
-      modelGuard.forgive()
-      loadModel()
+    case .insert: delivery.insert()
     }
+  }
+
+  func hide() { leave(because: "hide") { [views] in views.current?.dismissKeyboard() } }
+
+  /// How long the keyboard stays for the last words. A simulator reads ten times slower than an iPhone.
+  #if targetEnvironment(simulator)
+    private static let patience = Duration.seconds(10)
+  #else
+    private static let patience = Duration.seconds(2)
+  #endif
+
+  /// Who is still speaking gets the text first, unless that takes too long.
+  func leave(because reason: String, _ go: @escaping () -> Void) {
+    center.stop(because: reason)
+    Task {
+      let end = ContinuousClock.now + (writer.model == .ready ? Self.patience : .zero)
+      while center.isRecording || writer.isFinishing, ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(20)) }
+      try? await Task.sleep(for: Delivery.arrival * 2)  // iOS drops an edit while it takes the keyboard away
+      go()
+    }
+  }
+
+  /// iOS reports what the app does to the field, but not that typed words have arrived. Without a second look, a short
+  /// message that is sent before the next guess seems never to have been there.
+  private func heard(_ number: Int, _ id: UUID, _ words: String) {
+    delivery.heard(number, id, words)
+    Task {
+      try? await Task.sleep(for: Delivery.arrival)
+      textChanged()
+    }
+  }
+
+  /// Who sends a message has said everything. The microphone must not go on and write into the next one.
+  func textChanged() {
+    guard center.phase == .listening, delivery.wasSent(center.recording) else { return }
+    center.stop(because: "sent")
   }
 
   // MARK: The speech model
 
-  /// In the first moments, iOS can deny Full Access that is on, and with it the folder of the model.
+  /// Loads the one that was chosen in the app.
   private func loadModel() {
     Task {
       for _ in 0..<20 {
-        if let models = try? folder.folder("models") { return writer.load { try Self.load(models.appending(path: "v3")) } }
-        try? await Task.sleep(for: .seconds(0.25))
+        if let models = try? folder.folder("models") {
+          let name = settings.model
+          if let model, model != name { modelGuard.forgive() }  // what went wrong with another one does not count
+          model = name
+          return writer.load(name) { try Self.load(models.appending(path: name)) }
+        }
+        try? await Task.sleep(for: .seconds(0.25))  // in the first moments, iOS can deny Full Access that is on
       }
     }
   }
 
   nonisolated private static func load(_ model: URL) throws -> Parakeet {
-    guard FileManager.default.fileExists(atPath: model.path) else { throw Missing() }
+    guard FileManager.default.fileExists(atPath: model.path) else { throw NoModel() }
     return try Parakeet(folder: model)
-  }
-
-  private struct Missing: Error, CustomStringConvertible {
-    let description = "it is missing. script/device puts it on the iPhone."
   }
 
   func lowMemory() {

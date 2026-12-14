@@ -55,7 +55,10 @@ final class WebMicrophoneTests {
     let before = received.count
     microphone.stop(1)
     try await until { hasEnded }
-    #expect(received.count > before + 1, "the end of the last word is missing")
+    let seconds = received[before...].reduce(0) { seconds, event in
+      if case .sound(let samples, let rate) = event { seconds + Double(samples.count) / rate } else { seconds }
+    }
+    #expect(seconds > 0.1, "the end of the last word is missing")
     #expect(received.last == .closed(reason: "stopped"))
     try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
   }
@@ -107,6 +110,49 @@ final class WebMicrophoneTests {
     microphone.stop(2)
     try await until { hasEnded }
     try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
+  }
+
+  /// iOS allows this only right after a tap, and opening the microphone can take a second.
+  @Test(arguments: [true, false]) func keepsTheScreenOnWhileItRecords(opens: Bool) async throws {
+    addition = """
+      const order = [], original = navigator.mediaDevices.getUserMedia
+      navigator.mediaDevices.getUserMedia = wish => {
+        order.push('microphone')
+        return \(opens) ? original(wish) : Promise.reject(new DOMException('', 'NotAllowedError'))
+      }
+      const lock = {release: async () => order.push('off')}
+      Object.defineProperty(navigator, 'wakeLock', {value: {request: async () => { order.push('on'); return lock }}})
+      """
+    try await until { microphone.page == .ready }
+    let first = page
+    microphone.start(1)
+    if opens {
+      try await until { loudest > 0 }
+      #expect(try await first?.evaluateJavaScript("order.join()") as? String == "on,microphone")
+      microphone.stop(1)
+    }
+    try await until { hasEnded }
+    #expect(try await first?.evaluateJavaScript("order.join()") as? String == "on,microphone,off")
+  }
+
+  /// On the iPhone, iOS ended the page of a hidden keyboard five times in an afternoon. A page that was loaded then was
+  /// slower at the next tap than one that is loaded for it.
+  @Test func loadsNoPageWhileNobodySeesTheKeyboard() async throws {
+    try await until { microphone.page == .ready }
+    let first = try #require(page), view = try #require(window.rootViewController?.view)
+    view.removeFromSuperview()
+    let process = try #require(first.value(forKey: "_webProcessIdentifier") as? pid_t)
+    #expect(kill(process, SIGKILL) == 0)
+    try await until { microphone.page == nil }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(microphone.page == nil)
+
+    window.addSubview(view)
+    microphone.move(to: view)
+    microphone.start(1)
+    try await until { loudest > 0 }
+    microphone.stop(1)
+    try await until { hasEnded }
   }
 
   /// Nobody calls `stop` here: iOS can end or forget the keyboard.
@@ -210,8 +256,20 @@ final class WebMicrophoneTests {
     let first = page
     microphone.start(1)
     try await until { hasEnded }
-    #expect(received == [.failed(.other("NotAllowedError"))])
+    #expect(received == [.failed(.notAllowed)])
     #expect(page !== first)
+  }
+
+  /// iOS then opens it all the same, and mutes it. A second try would not help.
+  @Test func saysThatACallHasTheMicrophone() async throws {
+    addition = "Object.defineProperty(MediaStreamTrack.prototype, 'muted', {get: () => true})"
+    try await until { microphone.page == .ready }
+    let first = page
+    microphone.start(1)
+    try await until { hasEnded }
+    #expect(received == [.failed(.taken)])
+    #expect(page === first)
+    try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
   }
 
   /// Without its content policy the page gets through, which shows that the listener works.

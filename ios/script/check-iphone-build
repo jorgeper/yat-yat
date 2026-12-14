@@ -4,9 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 xcodebuild build -quiet -project YatYat.xcodeproj -scheme YatYat -configuration Release \
-  -destination "generic/platform=iOS" -derivedDataPath build/derived CODE_SIGNING_ALLOWED=NO
+  -destination "generic/platform=iOS" -derivedDataPath build/iphone CODE_SIGNING_ALLOWED=NO
 
-app=build/derived/Build/Products/Release-iphoneos/YatYat.app
+app=build/iphone/Build/Products/Release-iphoneos/YatYat.app
 keyboard=$app/PlugIns/Keyboard.appex
 group=com\\.apple\\.security\\.application-groups.0
 failed=0
@@ -22,6 +22,8 @@ expect "name of the keyboard" YatYat "$(value "$keyboard/Info.plist" CFBundleDis
 expect "kind of extension" com.apple.keyboard-service "$(value "$keyboard/Info.plist" NSExtension.NSExtensionPointIdentifier)"
 expect "asks for Full Access" true "$(value "$keyboard/Info.plist" NSExtension.NSExtensionAttributes.RequestsOpenAccess)"
 expect "language" en-US "$(value "$keyboard/Info.plist" NSExtension.NSExtensionAttributes.PrimaryLanguage)"
+expect "list of speech models" yes "$([ -s "$app/models.json" ] && echo yes)"
+expect "icon" AppIcon "$(value "$app/Info.plist" CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName)"
 expect "page of the web microphone" yes "$([ -s "$keyboard/Microphone.html" ] && echo yes)"
 for bundle in "$app" "$keyboard"; do
   expect "shared folder of ${bundle##*/}" "group.$id" "$(value "$bundle/Info.plist" SharedFolder)"

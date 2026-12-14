@@ -5,16 +5,18 @@ import Foundation
 public enum Device {
   public static var values: [String: Events.Value] {
     [
-      "device": .text(ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"].map { "\($0) simulator" } ?? machine),
+      "device": .text(simulated.map { "\($0) simulator" } ?? machine),
       "system": .text(system),
       "build": .text(build),
     ]
   }
 
+  public static var isDuo: Bool { (simulated ?? machine) == "iPhone19,4" }
   public static var system: String { ProcessInfo.processInfo.operatingSystemVersionString }
   /// script/device gives every installation another one.
   public static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "" }
 
+  private static var simulated: String? { ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] }
   private static var machine: String {
     var size = 0
     sysctlbyname("hw.machine", nil, &size, nil, 0)

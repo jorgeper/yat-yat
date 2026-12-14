@@ -1,70 +1,64 @@
 import Foundation
 import YatCore
 
-/// What the keyboard says above the big button, and what it offers beside that.
-struct Status: Equatable {
-  enum Offer: String {
-    case undo = "Undo"
-    case insert = "Insert"
-    case insertAgain = "Insert again"
-    case discard = "Discard"
-    case tryAgain = "Try again"
-  }
+/// Nobody has loaded the speech model in the app yet.
+struct NoModel: Error {}
 
-  /// Its pale part can still change.
-  var text: Transcript.Preview
-  /// At most two, the likely one first.
-  var offers: [Offer] = []
+/// What the wide key says, and what the keyboard offers beside it.
+struct Status: Equatable {
+  var key: DictateKey.Content
+  var offer: KeyRow.Offer?
 }
 
 @MainActor
 extension Status {
   static func now(_ center: DictationCenter, _ writer: Writer, _ delivery: Delivery) -> Status {
     switch center.phase {
-    case .refused(let failure): say(explanation(failure))
-    case .starting: say("")
-    case .listening, .interrupted, .stopping: obstacle(writer.model) ?? Status(text: writer.preview)
-    case .ready where writer.canUndo: say("Cancelled.", .undo)
-    case .ready where writer.isFinishing && writer.model == .ready: Status(text: Transcript.Preview(tentative: writer.preview.text))
-    case .ready: waiting(delivery) ?? obstacle(writer.model) ?? delivery.last.map(result) ?? say("Tap and speak.")
+    // Words spoken now would be lost, so this must not look like listening.
+    case .starting: Status(key: .words(title: "Starting", detail: "", symbol: "mic.fill"))
+    case .stopping where center.listeningSince == nil: Status(key: ready(writer, delivery))
+    case .listening, .stopping: Status(key: .sound(level: center.level))
+    case .interrupted: Status(key: .words(title: "Interrupted", detail: "The microphone is taken", symbol: "pause.fill"))
+    case .refused(let failure): Status(key: problem(failure))
+    case .ready: Status(key: ready(writer, delivery), offer: offer(writer, delivery))
     }
   }
 
-  private static func say(_ text: String, _ offers: Offer...) -> Status {
-    Status(text: Transcript.Preview(settled: text), offers: offers)
-  }
-
-  private static func waiting(_ delivery: Delivery) -> Status? {
-    delivery.waiting.first.map { say($0.text, $0.isClaimed ? .insertAgain : .insert, .discard) }
-  }
-
-  private static func result(_ outcome: Delivery.Outcome) -> Status {
-    switch outcome {
-    case .inserted(let text): say(text, .insertAgain)
-    case .nothingHeard: say("Nothing heard.")
-    case .failed(let reason): say("No text yet. The keyboard tries again by itself, with the sound that it could keep: \(short(reason))")
-    }
-  }
-
-  /// Why there are no words yet. Dictating works all the same, and the text follows when the model is there.
-  private static func obstacle(_ model: Writer.Model) -> Status? {
-    switch model {
-    case .unknown, .ready: nil
+  private static func ready(_ writer: Writer, _ delivery: Delivery) -> DictateKey.Content {
+    var detail = ""
+    switch writer.model {
+    case .failed("\(NoModel())"): return problem("No speech model", "Get it in the YatYat app")
+    case .failed(let reason): return problem("Try again", reason)
     case .loading(let start):
-      say("Preparing the speech model, \(Int(Date.now.timeIntervalSince(start))) s. After an install, this can take minutes.")
-    case .failed(let reason): say("The speech model does not work: \(short(reason))", .tryAgain)
+      // Usually it takes a second, and after an install or an update of iOS a minute.
+      let seconds = Int(Date.now.timeIntervalSince(start))
+      if seconds > 1 { detail = "\(writer.isFinishing ? "Text follows" : "Getting ready"), \(seconds) s" }
+    case .unknown, .ready:
+      switch delivery.note {
+      case .nothingHeard: detail = "Nothing heard"
+      case .failed: detail = "No text yet, it tries again"
+      case nil: break
+      }
     }
+    return .words(title: "Dictate", detail: detail, symbol: "mic.fill")
   }
 
-  /// Errors of iOS can fill pages. All of it is in the events.
-  private static func short(_ reason: String) -> String { String(reason.prefix(120)) }
+  private static func offer(_ writer: Writer, _ delivery: Delivery) -> KeyRow.Offer? {
+    writer.canUndo ? .undo : delivery.offer.map { .insert($0.text) }
+  }
 
-  private static func explanation(_ failure: MicrophoneFailure) -> String {
+  /// The key has room for two short lines below the title. The events have all that is known.
+  private static func problem(_ title: String, _ detail: String) -> DictateKey.Content {
+    .words(title: title, detail: detail, symbol: "arrow.clockwise")
+  }
+
+  private static func problem(_ failure: MicrophoneFailure) -> DictateKey.Content {
     switch failure {
-    case .noFullAccess: "Recording needs Full Access. Open Settings, Apps, YatYat, Keyboards, and turn it on."
-    case .notAllowed: "Open the YatYat app and allow the microphone."
-    case .unavailable: "This iPhone does not let a web page record. Lockdown Mode causes that."
-    case .other(let reason): "The microphone did not start: \(reason). Tap to try again."
+    case .noFullAccess: problem("Full Access off", "Settings, Apps, YatYat, Keyboards")
+    case .notAllowed: problem("Microphone off", "Allow it in the YatYat app")
+    case .unavailable: problem("No microphone", "Lockdown Mode takes it away")
+    case .taken: problem("Microphone in use", "By a call or another app")
+    case .other: problem("Try again", "The microphone did not start")
     }
   }
 }

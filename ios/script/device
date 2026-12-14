@@ -5,7 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-if [ ! -e Models/v3/vocabulary.json ]; then echo "The speech model is missing. script/fetch gets it." >&2; exit 1; fi
+model=ultra  # the one that the keyboard uses when nobody has chosen another, see Settings.swift
+if [ ! -e "Models/$model/vocabulary.json" ]; then echo "The speech model is missing. script/fetch gets it." >&2; exit 1; fi
 phone=$(script/iphone)
 
 if [ ! -f local.xcconfig ]; then
@@ -31,18 +32,13 @@ xcrun devicectl device install app --quiet --device "$phone" "$app"
 
 shared=(--device "$phone" --domain-type appGroupDataContainer --domain-identifier "$(plutil -extract SharedFolder raw "$app/Info.plist")")
 model_is_there() {
-  xcrun devicectl device info files "${shared[@]}" --subdirectory models/v3 --no-recurse 2> /dev/null | grep -F vocabulary.json > /dev/null
+  xcrun devicectl device info files "${shared[@]}" --subdirectory "Library/models/$model" --no-recurse 2> /dev/null | grep -F vocabulary.json > /dev/null
 }
 echo "Copying the speech model, 600 MB. Files that are there already are skipped."
-# Apple does not say whether a folder becomes the destination or goes into it, so this tries both.
-arrived=no
-for destination in models/v3 models; do
-  if xcrun devicectl device copy to --quiet "${shared[@]}" --source Models/v3 --destination "$destination" && model_is_there; then
-    arrived=yes; break
-  fi
-done
-if [ $arrived = no ]; then
-  echo "The app is installed, but the speech model did not arrive. Unlock the iPhone, open YatYat once and run this again." >&2
+# Apple's tool copies what is in a folder, and only into a folder that exists.
+rm -rf build/library && mkdir -p build/library/models && cp -cR "Models/$model" "build/library/models/$model"
+if ! xcrun devicectl device copy to --quiet "${shared[@]}" --source build/library --destination Library || ! model_is_there; then
+  echo "The app is installed, but the speech model did not arrive. Unlock the iPhone and run this again." >&2
   exit 1
 fi
 

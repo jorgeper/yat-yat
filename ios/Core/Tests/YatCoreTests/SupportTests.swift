@@ -59,6 +59,17 @@ struct SupportTests {
     #expect(settings.mayUseMicrophone)
   }
 
+  @Test func settingsKeepWhatTheyHave() {
+    let settings = Settings(folder)
+    #expect(settings.model == "ultra")
+    #expect(settings.theme == nil)
+    settings.theme = "matrix"
+    settings.model = "nano"
+    settings.mayUseMicrophone = true
+    let other = Settings(folder)
+    #expect((other.theme, other.model, other.mayUseMicrophone) == ("matrix", "nano", true))
+  }
+
   @Test func theKeyboardReadsWhatTheAppWrote() {
     #expect(!Settings(folder).mayUseMicrophone)
     Settings(folder).mayUseMicrophone = true

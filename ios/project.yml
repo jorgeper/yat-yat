@@ -19,10 +19,11 @@ targets:
   YatYat:
     type: application
     platform: iOS
-    sources: [App]
+    sources: [App, Look, models.json]
     dependencies:
       - target: Keyboard
       - {package: Core, product: YatCore}
+      - {package: Core, product: YatDownload}
     info:
       path: App/Info.plist
       properties:
@@ -31,6 +32,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SharedFolder: $(SHARED_FOLDER)
         NSMicrophoneUsageDescription: &microphone YatYat turns what you say into text. The sound stays on this iPhone.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}  # for the tests
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -46,7 +48,7 @@ targets:
   Keyboard:
     type: app-extension
     platform: iOS
-    sources: [Keyboard]
+    sources: [Keyboard, Look]
     dependencies:
       - {package: Core, product: YatCore}
     info:
@@ -76,13 +78,9 @@ targets:
     # iOS cannot load a keyboard into a test, so the tests run inside the app with the files they need.
     sources:
       - KeyboardTests
-      - Keyboard/Delivery.swift
-      - Keyboard/LiveText.swift
-      - Keyboard/Microphone.html
-      - Keyboard/Status.swift
-      - Keyboard/StatusView.swift
-      - Keyboard/ViewsOnScreen.swift
-      - Keyboard/WebMicrophone.swift
+      - Look
+      - path: Keyboard
+        excludes: [Info.plist, "*.entitlements"]
     dependencies:
       - target: YatYat
       - {package: Core, product: YatCore}

@@ -30,33 +30,54 @@ fail() {
   exit 1
 }
 
-xcode() {
-  xcodebuild "$@" -project YatYat.xcodeproj -scheme YatYat -derivedDataPath build/derived -collect-test-diagnostics never
+# Runs a function beside the others. When something in it fails, only its own rest is left out.
+lanes=""
+lane() {
+  (log=build/test-$1.log; : > "$log"; "$1") &
+  lanes+=" $!"
 }
 
-simulator=""
-delete_simulator() { [ -z "$simulator" ] || [ "$keep" = --keep ] || xcrun simctl delete "$simulator"; }
-trap delete_simulator EXIT
+# Ends a process and all that it has started.
+stop() {
+  local children child
+  children=$(pgrep -P "$1" || true)
+  kill "$1" 2> /dev/null || true
+  for child in $children; do stop "$child"; done
+}
+
+simulators=yatyat-test-$$
+clean_up() {
+  local process id
+  for process in $(jobs -pr); do stop "$process"; done
+  [ "$keep" != --keep ] || return 0
+  for id in $(xcrun simctl list devices | sed -n "s/^ *$simulators-[a-z]* (\([0-9A-F-]*\)).*/\1/p"); do
+    xcrun simctl delete "$id" || true
+  done
+}
+trap clean_up EXIT
 trap 'exit 1' INT TERM  # without this, Ctrl-C skips the line above
-app=build/derived/Build/Products/Debug-iphonesimulator/YatYat.app
+
+products=build/derived/Build/Products
+app=$products/Debug-iphonesimulator/YatYat.app
+
+# A recorded sentence takes the place of the microphone. The keyboard reads it when it starts.
 new_simulator() {
-  delete_simulator &&
-    simulator=$(script/simulator "yatyat-test-$$" "$app" "$1") &&
+  local sentence=1284-1180-0001
+  simulator=$(script/simulator "$simulators-$1" "$app" "$2") &&
     app_id=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist") &&
-    shared=$(xcrun simctl get_app_container "$simulator" "$app_id" groups | awk '{print $2}') &&
-    export TEST_RUNNER_SHARED=$shared
+    shared=$(xcrun simctl get_app_container "$simulator" "$app_id" groups | awk '{print $2}')/Library &&
+    mkdir -p "$shared/test" "$shared/models" "$shared/events" &&
+    touch "$shared/events/keyboard.jsonl" &&  # no keyboard has written yet, so the app would begin with its welcome
+    cp "Recordings/LibriSpeech/test-clean/1284/1180/$sentence.flac" "$shared/test/speech" &&
+    cp -cR Models/ultra "$shared/models/ultra" &&
+    TEST_RUNNER_SPEECH=$(grep "$sentence" Recordings/clips.tsv | cut -f2) &&
+    export TEST_RUNNER_SPEECH TEST_RUNNER_SHARED=$shared
 }
 
-# A recorded sentence takes the place of the microphone. The keyboard reads it when it starts, and installing the app
-# again ends the one that runs.
-prepare_dictation() {
-  local sentence=1284-1180-0001
-  mkdir -p "$shared/test" "$shared/models" &&
-    cp "Recordings/LibriSpeech/test-clean/1284/1180/$sentence.flac" "$shared/test/speech" &&
-    cp -cR Models/v3 "$shared/models/v3" &&
-    xcrun simctl install "$simulator" "$app" &&
-    TEST_RUNNER_SPEECH=$(grep "$sentence" Recordings/clips.tsv | cut -f2) &&
-    export TEST_RUNNER_SPEECH
+# Runs tests that are built already.
+on_simulator() {
+  xcodebuild test-without-building -xctestrun $products/*.xctestrun -destination "id=$simulator" \
+    -derivedDataPath "build/results/$simulator" -collect-test-diagnostics never "$@"
 }
 
 # Apple's tool lists simulators and iPhones in the same way.
@@ -65,24 +86,60 @@ find_simulator() {
   found=$(script/iphone --simulated) && xcrun simctl list devices booted | grep "($found)"
 }
 
-tests "core library" swift test --package-path Core --build-path build/core
-step "speech model" script/speech
-step "project" xcodegen
-step "iPhone build" script/check-iphone-build
-step "simulator build" xcode build-for-testing -destination "generic/platform=iOS Simulator" ARCHS=arm64
-step "new simulator" new_simulator iPhone-18-Pro
-step "device list" find_simulator
-without=UITests/NoFullAccessTests dictation=UITests/DictationTests
-tests "web microphone" xcode test-without-building -destination "id=$simulator" -only-testing KeyboardTests
-tests "keyboard" xcode test-without-building -destination "id=$simulator" -only-testing UITests -skip-testing $without -skip-testing $dictation
-step "speech model and recording" prepare_dictation
-tests "dictation" xcode test-without-building -destination "id=$simulator" -only-testing $dictation
-step "events" script/events --folder "$shared/events"
-for bundle in "$app_id" "$app_id.keyboard"; do xcrun simctl privacy "$simulator" revoke kTCCServiceKeyboardNetwork "$bundle"; done
-tests "keyboard without Full Access" xcode test-without-building -destination "id=$simulator" -only-testing $without
+switch_full_access_off() {
+  local bundle
+  for bundle in "$app_id" "$app_id.keyboard"; do
+    xcrun simctl privacy "$simulator" revoke kTCCServiceKeyboardNetwork "$bundle" || return 1
+  done
+}
 
-# With a home button, iOS draws no globe key, so the keyboard has its own.
-step "new small simulator" new_simulator iPhone-SE-3rd-generation
-tests "leaving on a small iPhone" xcode test-without-building -destination "id=$simulator" \
-  -only-testing UITests/KeyboardTests/testLeavingTheKeyboardReleasesTheMicrophone
-echo "All tests passed."
+mac() {
+  step "speech model" script/speech
+  tests "core library" swift test --package-path Core --build-path build/core
+  step "iPhone build" script/check-iphone-build
+}
+
+pro() {
+  step "new iPhone 18 Pro" new_simulator pro iPhone-18-Pro
+  step "device list" find_simulator
+  tests "app and keyboard" on_simulator -only-testing UITests -skip-testing UITests/NoFullAccessTests
+  step "events" script/events --folder "$shared/events"
+  step "Full Access off" switch_full_access_off
+  tests "keyboard without Full Access" on_simulator -only-testing UITests/NoFullAccessTests
+}
+
+# On the iPhone Duo, iOS draws no globe below the keyboard, and puts the keyboard beside its own column of keys.
+duo() {
+  step "new iPhone Duo" new_simulator duo iPhone-Duo
+  tests "web microphone and keys" on_simulator -only-testing KeyboardTests
+  tests "leaving on the iPhone Duo" on_simulator \
+    -only-testing UITests/KeyboardTests/testOneRowThatNeverChangesItsHeight \
+    -only-testing UITests/KeyboardTests/testLeavingTheKeyboardReleasesTheMicrophone \
+    -only-testing UITests/KeyboardTests/testSwipingTheKeyboardAwayReleasesTheMicrophone \
+    -only-testing UITests/DictationTests/testHidingTheKeyboardFinishesTheText
+}
+
+# In a simulator, the app gets the speech model from this Mac instead of the internet.
+start_mirror() {
+  local port=""
+  python3 -u -m http.server 0 --bind 127.0.0.1 --directory Models > build/mirror.log 2>&1 &
+  for _ in {1..100}; do
+    port=$(sed -n 's/^Serving.* port \([0-9]*\) .*/\1/p' build/mirror.log)
+    [ -z "$port" ] || break
+    sleep 0.1
+  done
+  export TEST_RUNNER_MIRROR=http://127.0.0.1:$port
+  [ -n "$port" ]
+}
+
+step "project" xcodegen
+lane mac
+step "simulator build" xcodebuild build-for-testing -project YatYat.xcodeproj -scheme YatYat -derivedDataPath build/derived \
+  -destination "generic/platform=iOS Simulator" ARCHS=arm64
+step "web server for the speech model" start_mirror
+lane pro
+lane duo
+failed=0
+for process in $lanes; do wait "$process" || failed=1; done
+if [ $failed = 1 ]; then echo "Some tests failed, after $SECONDS s."; exit 1; fi
+echo "All tests passed, after $SECONDS s."

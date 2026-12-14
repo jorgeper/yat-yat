@@ -15,6 +15,8 @@ public final class Journal: Sendable {
     var date: Date
     /// An insertion began and was never confirmed.
     public var isClaimed: Bool
+    /// What stands in a text field already.
+    public var typing: Typing?
   }
 
   /// The files of a dictation, named by its ID. `cleanUp` deletes them in this order.
@@ -22,6 +24,8 @@ public final class Journal: Sendable {
     case sound = "pcm"
     /// Sound that the operator does not want, as long as they can still take that back.
     case cancelled
+    /// What the dictation has typed into a text field so far.
+    case typing
     case text = "json"
     /// Somebody is about to insert the text.
     case claim = "claimed"
@@ -79,10 +83,19 @@ public final class Journal: Sendable {
   }
 
   /// From now on nobody reads the sound, and nobody offers its words.
-  public func cancel(_ id: UUID) { move(id, from: .sound, to: .cancelled) }
+  public func cancel(_ id: UUID) {
+    move(id, from: .sound, to: .cancelled)
+    remove(id, .typing)
+  }
 
   /// The operator wants it after all.
   public func restore(_ id: UUID) { move(id, from: .cancelled, to: .sound) }
+
+  /// If iOS ends this process, the next one can complete what stands in the text field.
+  public func note(_ typing: Typing, of id: UUID) {
+    guard !exists(id, .done) else { return }  // another process has finished it while iOS had frozen this one
+    try? JSONEncoder().encode(typing).write(to: url(id, .typing), options: .atomic)
+  }
 
   /// Nobody has read the sound yet, and the operator has not discarded it.
   public func needsText(_ id: UUID) -> Bool { !exists(id, .text) && !exists(id, .done) }
@@ -108,12 +121,18 @@ public final class Journal: Sendable {
   /// Inserted or discarded. The mark stays, because a frozen process can still come back with sound or a text.
   public func finish(_ id: UUID) {
     try? Data().write(to: url(id, .done))
-    remove(id, .sound)
-    remove(id, .cancelled)
+    for kind in [Kind.sound, .cancelled, .typing, .text] { remove(id, kind) }  // the words can be private
   }
 
   /// Texts that are stored and not finished, oldest first.
-  public func waiting() -> [Entry] { texts(finished: false) }
+  public func waiting() -> [Entry] {
+    // First the marks, then the texts. `cleanUp` deletes them the other way round, perhaps at this moment.
+    dictations(with: .text).filter { !exists($0, .done) }.compactMap { id in
+      guard let text: Text = content(id, .text) else { return nil }
+      return Entry(id: id, text: text.text, date: text.date, isClaimed: exists(id, .claim), typing: content(id, .typing))
+    }
+    .sorted { $0.date < $1.date }
+  }
 
   /// Sound without a text that nobody has touched for 10 s, oldest first. Its process was ended or is frozen.
   public func leftOver(now: Date = .now) -> [UUID] {
@@ -122,14 +141,15 @@ public final class Journal: Sendable {
       .sorted { dates($0, .sound).created < dates($1, .sound).created }
   }
 
-  /// Deletes what is older than seven days, and all but 50 texts: finished ones first, then those that wait longest.
+  /// Deletes what is older than seven days, and all but the newest 50 texts.
   public func cleanUp(now: Date = .now) {
     // Sound can remain beside a text if its process was ended, or was frozen and went on writing.
     for id in dictations(with: .sound) where !needsText(id) { remove(id, .sound) }
     // Who has left the keyboard cannot take a cancel back. Its process would have deleted this, but iOS ended it.
     for id in dictations(with: .cancelled) where dates(id, .cancelled).touched < now - 3_600 { remove(id, .cancelled) }
-    let all = texts(finished: true) + texts(finished: false)
-    // The marks stay: they still turn away a process that has been frozen since then.
+    // A text can come after its mark, from a process that was frozen. The mark stays and turns away the next one.
+    for kind in [Kind.text, .typing] { for id in dictations(with: kind) where exists(id, .done) { remove(id, kind) } }
+    let all = waiting()
     for text in all.dropLast(50) { remove(text.id, .text) }
 
     let weekAgo = now - 7 * 86_400
@@ -143,15 +163,8 @@ public final class Journal: Sendable {
 
   // MARK: Files
 
-  private func texts(finished: Bool) -> [Entry] {
-    // First the marks, then the texts. `cleanUp` deletes them the other way round, perhaps at this moment.
-    dictations(with: .text).filter { exists($0, .done) == finished }.compactMap { id in
-      guard let data = try? Data(contentsOf: url(id, .text)),
-        let text = try? JSONDecoder().decode(Text.self, from: data)
-      else { return nil }
-      return Entry(id: id, text: text.text, date: text.date, isClaimed: exists(id, .claim))
-    }
-    .sorted { $0.date < $1.date }
+  private func content<Content: Decodable>(_ id: UUID, _ kind: Kind) -> Content? {
+    (try? Data(contentsOf: url(id, kind))).flatMap { try? JSONDecoder().decode(Content.self, from: $0) }
   }
 
   private func dictations(with kind: Kind) -> [UUID] {

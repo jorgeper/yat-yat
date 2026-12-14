@@ -29,7 +29,7 @@ def fetch():
     copied = subprocess.run(
         ["xcrun", "devicectl", "device", "copy", "from", "--quiet", "--device", phone.stdout.strip(),
          "--domain-type", "appGroupDataContainer", "--domain-identifier", plistlib.loads(app.read_bytes())["SharedFolder"],
-         "--source", "events", "--destination", folder],
+         "--source", "Library/events", "--destination", folder],
         env={"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", **os.environ})
     if copied.returncode:
         shutil.rmtree(folder)

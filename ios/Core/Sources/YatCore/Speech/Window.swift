@@ -7,19 +7,24 @@ enum Window {
   private static let earliest = Sound.samples(8) / step
   private static let shortestPause = 12  // steps, 240 ms
 
-  /// Where the first window of this sound ends, or nil while all of it fits into one read.
-  static func end(in sound: ArraySlice<Float>) -> Int? {
-    guard sound.count > Parakeet.maxSamples else { return nil }
-    let levels = Sound.levels(of: sound.prefix(Parakeet.maxSamples), every: step)
-    return sound.startIndex + (longestPause(in: levels) ?? quietestPlace(in: levels)) * step
+  struct Cut {
+    /// Where the first window of the sound ends.
+    var end: Int
+    /// Softer pieces of this window are pauses, so this is how loud the room can be.
+    var room: Float
   }
 
-  private static func longestPause(in levels: [Float]) -> Int? {
-    let sorted = levels.sorted()
-    let quiet = sorted[levels.count / 10]
-    let loud = sorted[levels.count * 9 / 10]
-    let limit = quiet + 0.15 * (loud - quiet)
+  /// Nil while all of the sound fits into one read.
+  static func cut(in sound: ArraySlice<Float>) -> Cut? {
+    guard sound.count > Parakeet.maxSamples else { return nil }
+    let levels = Sound.levels(of: sound.prefix(Parakeet.maxSamples), every: step), sorted = levels.sorted()
+    let quiet = sorted[levels.count / 10], loud = sorted[levels.count * 9 / 10]
+    let room = quiet + 0.15 * (loud - quiet)
+    let place = longestPause(in: levels, below: room) ?? quietestPlace(in: levels)
+    return Cut(end: sound.startIndex + place * step, room: room)
+  }
 
+  private static func longestPause(in levels: [Float], below limit: Float) -> Int? {
     var longest = 0..<0
     var start = 0
     for (i, level) in levels.enumerated() {

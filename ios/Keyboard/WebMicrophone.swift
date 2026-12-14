@@ -80,7 +80,7 @@ final class WebMicrophone: NSObject, Microphone {
   }
 
   private func load() {
-    guard let host else { return }
+    guard let host, host.isOnScreen else { return }  // iOS would end a page that nobody sees
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.allowsInlineMediaPlayback = true
@@ -136,6 +136,7 @@ final class WebMicrophone: NSObject, Microphone {
 
   private func openWhenReady() {
     guard let recording, recording.stage == .waitingForPage else { return }
+    if page == nil { load() }
     guard page == .ready else { return waitForPage() }
     guard canRecord else { return finish(.failed(.unavailable)) }
     self.recording?.stage = .asked
@@ -162,7 +163,7 @@ final class WebMicrophone: NSObject, Microphone {
   private func tryAgain(because reason: String) {
     guard let recording else { return }
     replacePage(because: reason)
-    guard !recording.isSecondTry else { return finish(.failed(.other(reason))) }
+    guard !recording.isSecondTry else { return finish(.failed(reason == "NotAllowedError" ? .notAllowed : .other(reason))) }
     events.log("mic.retry", ["recording": .number(Double(recording.number)), "reason": .text(reason)])
     self.recording = Recording(number: recording.number, stage: .waitingForPage, isSecondTry: true)
     openWhenReady()
@@ -219,7 +220,7 @@ final class WebMicrophone: NSObject, Microphone {
     switch type {
     case "opened":
       let steps = (body["steps"] as? [String: Double] ?? [:]).mapValues { Events.Value.number($0) }
-      events.log("web.opened", steps.merging(["muted": .flag(body["muted"] as? Bool ?? false)]) { $1 })
+      events.log("web.opened", steps)
       onEvent?(number, .opened(device: body["device"] as? String ?? ""))
     case "sound":
       guard let rate = body["rate"] as? Double, let samples = Self.decode(body["samples"]) else { return }
@@ -230,7 +231,11 @@ final class WebMicrophone: NSObject, Microphone {
     case "closed":
       finish(.closed(reason: reason))
     case "failed":
-      if recording?.stage == .stopping { finish(.closed(reason: reason)) } else { tryAgain(because: reason) }
+      switch reason {
+      case _ where recording?.stage == .stopping: finish(.closed(reason: reason))
+      case "taken": finish(.failed(.taken))
+      default: tryAgain(because: reason)
+      }
     default:
       break
     }

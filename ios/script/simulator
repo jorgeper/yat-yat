@@ -1,6 +1,6 @@
 #!/bin/bash
 # Makes a new simulator with the keyboard switched on, the steps a person does in Settings, and prints its ID.
-# usage: script/simulator <name> <YatYat.app> [device type, such as iPhone-SE-3rd-generation]
+# usage: script/simulator <name> <YatYat.app> [device type, such as iPhone-Duo]
 set -euo pipefail
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 name=$1 app=$2 device=com.apple.CoreSimulator.SimDeviceType.${3:-iPhone-18-Pro}

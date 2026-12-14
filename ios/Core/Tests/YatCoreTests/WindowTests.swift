@@ -12,15 +12,21 @@ struct WindowTests {
     return sound
   }
 
-  private func end(_ sound: [Float]) throws -> Double { Sound.seconds(try #require(Window.end(in: sound[...]))) }
+  private func end(_ sound: [Float]) throws -> Double { Sound.seconds(try #require(Window.cut(in: sound[...])).end) }
 
   @Test func soundThatFitsIntoOneReadStaysWhole() {
-    #expect(Window.end(in: sound(14.5)[...]) == nil)
+    #expect(Window.cut(in: sound(14.5)[...]) == nil)
   }
 
   @Test func endsInTheMiddleOfTheLongestPause() throws {
     let end = try end(sound(20, pauses: [(9, 0.4), (11, 0.8), (13, 0.5)]))
     #expect(abs(end - 11.4) < 0.05)
+  }
+
+  /// The pauses here reach 0.002, and the voice begins at 0.1.
+  @Test func theRoomLiesBetweenThePausesAndTheVoice() throws {
+    let room = try #require(Window.cut(in: sound(20, pauses: [(9, 2)])[...])).room
+    #expect((0.002..<0.1).contains(room))
   }
 
   /// A window that ends early makes more reads, and the model knows less of what was said before.

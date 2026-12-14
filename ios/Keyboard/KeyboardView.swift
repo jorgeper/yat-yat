@@ -1,110 +1,89 @@
 import UIKit
 import YatCore
 
-/// What the operator sees: text on top, and below it the big button between delete and return.
+/// Connects the keys with the dictation.
 final class KeyboardView: UIView {
   private let process: KeyboardProcess
-  private let status: StatusView
-  private let microphone = MicrophoneButton()
-  /// While the keyboard records, `cancel` takes the place of `delete`.
-  private let delete = KeyboardView.key("delete.left", label: "Delete")
-  private let cancel = KeyboardView.key("xmark", label: "Cancel")
-  private let newline = KeyboardView.key("return", label: "Return")
-  private let left: UIStackView
+  private let row: KeyRow
   private let touch = UIImpactFeedbackGenerator(style: .medium)
-  private var wasListening = false
+  private var wasListening: Bool
   private var clock: Task<Void, Never>?
 
   init(
-    process: KeyboardProcess, onTap: @escaping () -> Void, onDelete: @escaping @MainActor () -> Void,
+    process: KeyboardProcess, hasGlobe: Bool, onTap: @escaping () -> Void, onDelete: @escaping @MainActor (_ word: Bool) -> Void,
     onReturn: @escaping () -> Void
   ) {
     self.process = process
-    status = StatusView(onChoose: process.chose)
-    left = UIStackView(arrangedSubviews: [delete, cancel])
+    wasListening = process.center.listeningSince != nil
+    row = KeyRow(hasGlobe: hasGlobe)
     super.init(frame: .zero)
 
     accessibilityIdentifier = "keyboard"
     backgroundColor = .black.withAlphaComponent(0.001)  // iOS drops touches that land on nothing drawn
-    // On touch-down: a dictation should not lose the time a finger needs to lift.
-    microphone.addAction(UIAction { _ in onTap() }, for: .touchDown)
-    cancel.addAction(UIAction { _ in process.center.cancel() }, for: .touchUpInside)
-    newline.addAction(UIAction { _ in onReturn() }, for: .touchUpInside)
-    repeatWhileHeld(delete, onDelete)
-
-    left.axis = .vertical
-    left.distribution = .fillEqually
-    left.spacing = 8
-    let keys = UIStackView(arrangedSubviews: [left, microphone, newline])
-    keys.spacing = 8
-    let stack = UIStackView(arrangedSubviews: [status, keys])
-    stack.axis = .vertical
-    stack.spacing = 8
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    row.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(row)
     NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor, constant: 8),
-      stack.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -8),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
-      keys.heightAnchor.constraint(equalTo: heightAnchor, multiplier: 0.54),
-      left.widthAnchor.constraint(equalToConstant: 52),
-      newline.widthAnchor.constraint(equalToConstant: 52),
+      row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
+      row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    row.onDictate = onTap
+    row.newline.addAction(UIAction { _ in onReturn() }, for: .touchUpInside)
+    row.hide.addAction(UIAction { _ in process.hide() }, for: .touchUpInside)
+    row.cancel.addAction(UIAction { _ in process.cancel() }, for: .touchUpInside)
+    row.discard.addAction(UIAction { _ in process.delivery.discard() }, for: .touchUpInside)
+    row.onAccept = { process.accept($0) }
+    repeatWhileHeld(row.delete, onDelete)
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
-  func addGlobeKey(connect: (UIButton) -> Void) {
-    let globe = Self.key("globe", label: "Next keyboard")
-    connect(globe)
-    left.addArrangedSubview(globe)
+  var globe: UIButton { row.globe }
+  var returnKey: UIReturnKeyType {
+    get { row.returnKey }
+    set { if row.returnKey != newValue { row.returnKey = newValue } }
+  }
+  var theme: Theme {
+    get { row.theme }
+    set { if row.theme != newValue { row.theme = newValue } }
   }
 
   /// UIKit calls this again whenever something changes that it read from the dictation.
   override func updateProperties() {
     super.updateProperties()
-    let dictation = process.center
-    microphone.show(dictation.phase, level: dictation.level, since: dictation.listeningSince)
-    cancel.isHidden = !dictation.isRecording
-    delete.isHidden = dictation.isRecording
-    status.show(.now(dictation, process.writer, process.delivery))
+    let status = Status.now(process.center, process.writer, process.delivery)
+    row.dictate.content = status.key
+    row.offer = status.offer
+    row.isRecording = process.center.isRecording
 
-    let isListening = dictation.phase == .listening
-    if isListening, !wasListening { touch.impactOccurred() }
+    // From the first sound until the microphone is closed. It can close by itself, and the operator may look elsewhere.
+    let isListening = process.center.listeningSince != nil
+    if isListening != wasListening { touch.impactOccurred() }
     wasListening = isListening
 
     clock?.cancel()
     guard case .loading = process.writer.model else { return }
-    clock = Task { [weak self] in  // the text says how long it takes
+    clock = Task { [weak self] in  // the key says how long it takes
       try? await Task.sleep(for: .seconds(1))
       if !Task.isCancelled { self?.setNeedsUpdateProperties() }
     }
   }
 
-  private func repeatWhileHeld(_ button: UIButton, _ action: @escaping @MainActor () -> Void) {
+  /// First characters, then whole words, as on Apple's keyboard.
+  private func repeatWhileHeld(_ button: UIButton, _ action: @escaping @MainActor (_ word: Bool) -> Void) {
     var repeating: Task<Void, Never>?
     button.addAction(
       UIAction { press in
-        action()
+        action(false)
         repeating = Task { [weak key = press.sender as? UIView] in
           try? await Task.sleep(for: .seconds(0.4))
-          while !Task.isCancelled, key?.window != nil {  // iOS can take the keyboard away under the finger
-            action()
-            try? await Task.sleep(for: .seconds(0.08))
+          var count = 0
+          while !Task.isCancelled, key?.isOnScreen == true {  // iOS can take the keyboard away under the finger
+            count += 1
+            action(count > 20)
+            try? await Task.sleep(for: .seconds(count > 20 ? 0.15 : 0.08))
           }
         }
       }, for: .touchDown)
     button.addAction(UIAction { _ in repeating?.cancel() }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
-  }
-
-  private static func key(_ symbol: String, label: String) -> UIButton {
-    var configuration = UIButton.Configuration.gray()
-    configuration.image = UIImage(systemName: symbol)
-    configuration.baseForegroundColor = .label
-    let button = UIButton(configuration: configuration)
-    button.accessibilityLabel = label
-    button.accessibilityIdentifier = label.lowercased()
-    return button
   }
 }
