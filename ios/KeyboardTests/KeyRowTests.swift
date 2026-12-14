@@ -23,10 +23,6 @@ struct KeyRowTests {
   /// On the narrowest iPhone, too.
   @Test func offersHaveTheirPlace() {
     row.dictate.content = .words(title: "Dictate", detail: "", symbol: "mic.fill")
-    row.offer = .undo
-    layOut(row)
-    #expect(shown == ["next keyboard", "hide keyboard", "dictate", "undo", "delete", "return"])
-    #expect(row.dictate.frame.width > 80)
     row.offer = .insert("Good morning, this is a long text that does not fit.")
     layOut(row)
     #expect(shown == ["next keyboard", "hide keyboard", "dictate", "accept", "discard"])
@@ -65,12 +61,10 @@ struct KeyRowTests {
     row.onDictate = { taps += 1 }
     row.onAccept = { accepted.append($0) }
     row.dictate.sendActions(for: .touchDown)
-    for (offer, key) in [(.undo, row.undo), (.insert("Hello."), row.accept)] as [(KeyRow.Offer, UIButton)] {
-      row.offer = offer
-      key.sendActions(for: .touchUpInside)
-    }
+    row.offer = .insert("Hello.")
+    row.accept.sendActions(for: .touchUpInside)
     #expect(taps == 1)
-    #expect(accepted == [.undo, .insert("Hello.")])
+    #expect(accepted == [.insert("Hello.")])
   }
 
   @Test func theReturnKeyShowsWhatItDoes() {

@@ -241,8 +241,11 @@ final class WebMicrophoneTests {
   }
 
   @Test func saysWhyItCannotRecord() async throws {
-    // The page is ready long before the answer, and must not be asked.
-    obstacle = { try? await Task.sleep(for: .seconds(2)); return .noFullAccess }
+    // The page is ready before the answer, and must not be asked.
+    obstacle = { [weak self] in
+      try? await self?.until { self?.microphone.page == .ready }
+      return .noFullAccess
+    }
     microphone.start(1)
     try await until { hasEnded }
     #expect(received == [.failed(.noFullAccess)])

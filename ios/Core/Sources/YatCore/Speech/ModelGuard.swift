@@ -57,7 +57,6 @@ public final class ModelGuard: Sendable {
     /// MB that iOS allows this process, and what is left of them. Nil in the simulator and on the Mac.
     var limit: Double?
     var left: Double?
-    /// GB. Without the space that iOS could clear, because it would clear the prepared model, too.
     var freeStorage: Double
     var isCacheWritable: Bool
 
@@ -66,16 +65,20 @@ public final class ModelGuard: Sendable {
     }
 
     init(_ memory: Memory, caches: URL = .cachesDirectory) {
-      // iOS creates the folder for prepared models at the first load. Until then, the nearest one above it has to do.
-      let process = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
-      var folder = caches.appending(path: "\(process)/com.apple.e5rt.e5bundlecache")
+      // iOS creates this folder at the first load. Until then, the nearest one above it has to do.
+      var folder = PreparedModels.folder(in: caches)
       while !FileManager.default.fileExists(atPath: folder.path) { folder.deleteLastPathComponent() }
       let test = folder.appending(path: "yatyat.test")
       let isWritable = (try? Data([0]).write(to: test)) != nil
       try? FileManager.default.removeItem(at: test)
-      let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-      self.init(limit: memory.limit, left: memory.left, freeStorage: Double(free ?? .max) / 1e9, isCacheWritable: isWritable)
+      self.init(limit: memory.limit, left: memory.left, freeStorage: ModelGuard.freeStorage(folder), isCacheWritable: isWritable)
     }
+  }
+
+  /// GB. Without the space that iOS could clear, because it would clear the prepared model, too.
+  public static func freeStorage(_ folder: URL = .cachesDirectory) -> Double {
+    let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    return Double(free ?? .max) / 1e9
   }
 
   /// Here and below: where no limit is known, every measurement is good enough.
@@ -103,7 +106,7 @@ public final class ModelGuard: Sendable {
     var isHidden = false
     /// Loading showed that the model lies in the wrong place. Trying this again takes long and helps only rarely.
     var refusal: Refusal?
-    /// The operator wants to try it although storage is short. A model that iOS has prepared before needs none.
+    /// Short storage does not matter.
     var insists = false
 
     /// What an ending would count for. While the model loads, a dictation only waits for it and is not at fault.
@@ -169,6 +172,9 @@ public final class ModelGuard: Sendable {
   /// The keyboard was hidden, or its host app is no longer in front. An ending now says nothing about the model.
   public func left() { change { activity, _ in activity.isHidden = true } }
   public func returned() { change { activity, _ in activity.isHidden = false } }
+
+  /// iOS has prepared the model before, and needs no storage for it.
+  public func expectsPreparedModel() { activity.withLock { $0.insists = true } }
 
   /// The operator wants to try again.
   public func forgive() {

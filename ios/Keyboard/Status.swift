@@ -44,7 +44,7 @@ extension Status {
   }
 
   private static func offer(_ writer: Writer, _ delivery: Delivery) -> KeyRow.Offer? {
-    writer.canUndo ? .undo : delivery.offer.map { .insert($0.text) }
+    delivery.offer.map { .insert($0.text) }
   }
 
   /// The key has room for two short lines below the title. The events have all that is known.

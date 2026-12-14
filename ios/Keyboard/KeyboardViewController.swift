@@ -69,7 +69,7 @@ class KeyboardViewController: UIInputViewController {
   }
 
   /// Puts on the theme that was chosen in the app.
-  func dress(_ settings: Settings) { keyboard?.theme = .named(settings.theme) }
+  func dress(_ choices: Settings.Values) { keyboard?.theme = .named(choices.theme) }
 
   /// Nothing here may read the text field. iOS swaps all that it knows of the field several times in these milliseconds,
   /// on another thread, and who reads at that moment ends the keyboard. `needsInputModeSwitchKey` is read from there, too.

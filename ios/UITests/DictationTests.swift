@@ -180,16 +180,13 @@ final class DictationTests: KeyboardTestCase {
     watcher.start()
   }
 
-  func testACancelledDictationCanComeBack() {
+  func testACancelTakesTheWordsBack() {
     let field = openEmptyField()
     field.typeText("Hello.")
     let shown = dictate(into: field, seconds: 9, end: messages.buttons["cancel"].tap)
     XCTAssertGreaterThanOrEqual(shown.count, 3)
     let gone = expectation(for: NSPredicate(format: "value == 'Hello.'"), evaluatedWith: field)
     XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, "the field says: \(field.value ?? "nothing")")
-    Thread.sleep(forTimeInterval: 0.5)
-    messages.buttons["undo"].tap()
-    waitForWords("HELLO " + spoken, in: field)
   }
 
   /// Once the keyboard is gone, nobody can finish the text.

@@ -56,7 +56,7 @@ async function startRecording(n) {
   context.createMediaStreamSource(stream).connect(node)
   node.connect(context.destination)
   track.onended = () => close(recording, 'microphone ended')
-  send('opened', n, {steps, device: track.label})
+  send('opened', n, {steps})
 }
 
 async function stopRecording(n) {

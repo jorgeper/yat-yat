@@ -16,7 +16,7 @@ final class StatusTests {
     let folder = SharedFolder(url: .temporaryDirectory.appending(path: UUID().uuidString))
     let events = Events(process: "test", in: folder)
     journal = Journal(folder)
-    writer = Writer(events: events, journal: journal, modelGuard: ModelGuard(folder, system: ""))
+    writer = Writer(events: events, journal: journal, history: History(folder), modelGuard: ModelGuard(folder, system: ""))
     center = DictationCenter(microphone: microphone, writer: writer, events: events)
     delivery = Delivery(events: events, journal: journal) { [controller] in controller }
     writer.onGuess = { [delivery] in delivery.heard($0, $1, $2) }
@@ -60,15 +60,13 @@ final class StatusTests {
     expect("Dictate")
   }
 
-  @Test func aCancelCanBeTakenBack() async throws {
+  @Test func nothingIsOfferedAfterACancel() async throws {
     writer.load("ultra") { Reader() }
     try await until { writer.model == .ready }  // on a busy Mac, the key would say that it is loading
     tap()
     speak()
     center.cancel()
     microphone.send(.closed(reason: "stopped"))
-    expect("Dictate", offer: .undo)
-    writer.undo()
     expect("Dictate")
   }
 

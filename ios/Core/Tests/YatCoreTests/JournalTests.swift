@@ -58,31 +58,6 @@ struct JournalTests {
 
   // MARK: Text
 
-  @Test(arguments: [true, false])
-  func cancelledSoundIsLeftAlone(wantsItBack: Bool) throws {
-    let id = try dictate()
-    keyboard.cancel(id)
-    #expect(app.leftOver(now: .now + 60).isEmpty, "the next keyboard would offer it")
-    #expect(throws: (any Error).self) { try app.sound(of: id, count: 2) }
-    if wantsItBack {
-      keyboard.restore(id)
-      #expect(app.leftOver(now: .now + 60) == [id])
-      #expect(try app.sound(of: id, count: 2).count == 2)
-    } else {
-      keyboard.finish(id)
-      #expect(try !exists(id, "cancelled"))
-    }
-  }
-
-  @Test func cancelledSoundIsDeletedWhenItsProcessIsGone() throws {
-    let id = try dictate()
-    keyboard.cancel(id)
-    app.cleanUp()
-    #expect(try exists(id, "cancelled"), "the operator can still take the cancel back")
-    app.cleanUp(now: .now + 3_601)
-    #expect(try !exists(id, "cancelled"))
-  }
-
   @Test func aTextWaitsAndItsSoundIsGone() throws {
     let start = Date.now - 3600
     let id = try dictate(startedAt: start)
@@ -233,17 +208,19 @@ struct JournalTests {
 
   /// The words can be private, and nobody needs them any more.
   @Test func onlyTheMarkOfAFinishedTextStays() throws {
-    let id = try dictate()
+    let id = try dictate(), mark = ["\(id.uuidString).done"]
     keyboard.note(Typing(), of: id)
     try keyboard.store("Good morning.", for: id)
     keyboard.finish(id)
-    #expect(try files() == ["\(id.uuidString).done"])
+    #expect(try files() == mark)
     app.note(Typing(), of: id)  // from a process that was frozen
-    #expect(try files() == ["\(id.uuidString).done"])
-    try app.store("Good morning.", for: id)
+    #expect(try files() == mark)
+    #expect(try !app.store("Good morning.", for: id), "then the history would keep what the operator has deleted there")
     try Data().write(to: file(id, "typing"))  // frozen between its look at the mark and its note
+    #expect(!app.claim(id))
     app.cleanUp()
-    #expect(try files() == ["\(id.uuidString).done"])
+    #expect(try files() == mark)
+    #expect(!app.claim(id))
   }
 
   /// iOS has ended the keyboard, and the next process goes on in the text field with the note.

@@ -14,6 +14,12 @@ final class KeyboardProcess {
   private let folder = SharedFolder()
   private let events: Events
   private let settings: Settings
+  /// What the operator has chosen. A copy, because iOS can deny the folder for a while.
+  var choices: Settings.Values { writer.choices }
+  /// What this keyboard or an earlier one has told the app.
+  private var report = KeyboardReport()
+  /// Whether the app knows that the keyboard has appeared once more.
+  private var hasReported = false
   private let journal: Journal
   private let modelGuard: ModelGuard
   private let views = ViewsOnScreen()
@@ -28,7 +34,7 @@ final class KeyboardProcess {
     settings = Settings(folder)
     journal = Journal(folder)
     modelGuard = ModelGuard(folder, system: "\(Device.system), \(Device.build)")
-    writer = Writer(events: events, journal: journal, modelGuard: modelGuard)
+    writer = Writer(events: events, journal: journal, history: History(folder), modelGuard: modelGuard)
     microphone = WebMicrophone(events: events, source: WebMicrophone.page(in: folder)) { await KeyboardProcess.shared.obstacle() }
     center = DictationCenter(microphone: microphone, writer: writer, events: events)
     delivery = Delivery(events: events, journal: journal) { [views] in views.current }
@@ -36,9 +42,17 @@ final class KeyboardProcess {
     writer.onEnd = { [delivery] in delivery.ended($0, $1) }
     views.onChange = { [microphone] in microphone.move(to: $0.view) }
     views.onLeave = { [weak self] in self?.left() }
+    report = KeyboardReport.read(from: folder) ?? report
   }
 
-  func willAppear(_ controller: KeyboardViewController) { controller.dress(settings) }
+  func willAppear(_ controller: KeyboardViewController) {
+    readSettings()
+    controller.dress(choices)
+  }
+
+  private func readSettings() {
+    if let values = settings.read() { writer.choices = values }
+  }
 
   func appeared(_ controller: KeyboardViewController) {
     if appearedAt == nil { logStart() }
@@ -51,6 +65,7 @@ final class KeyboardProcess {
         "used_mb": .number(Memory.now().used.rounded()),
       ])
       modelGuard.returned()
+      hasReported = false
       lookingAround?.cancel()
       lookingAround = Task { await lookAround() }
     }
@@ -63,16 +78,35 @@ final class KeyboardProcess {
     events.log("keyboard.hidden")
     lookingAround?.cancel()
     center.hidden()
-    writer.forgetCancelled()
     delivery.left()
     modelGuard.left()
   }
 
-  /// Finds what other keyboard processes have left behind. Every app can have one, and iOS ends them without a word.
+  /// Tells the app what only the keyboard knows: that it has Full Access, and how far it is with the model. As long as
+  /// the model is not ready, the app believes only a report that is younger than five seconds.
+  private func tellTheApp() {
+    guard views.current?.hasFullAccess == true else { return }  // a simulator would let it write without that
+    let last = report
+    (report.loadingSince, report.modelProblem) = (nil, nil)
+    switch writer.model {
+    case .unknown: break
+    case .loading(let start): report.loadingSince = start
+    case .ready: report.readyModel = KeyboardReport.ready(writer.name)
+    case .failed(let reason): report.modelProblem = reason
+    }
+    guard !hasReported || report != last || writer.model != .ready else { return }
+    report.at = .now
+    hasReported = (try? report.write(to: folder)) != nil
+  }
+
+  /// Finds what has changed in the app, and what other keyboard processes have left behind. Every app can have one, and
+  /// iOS ends them without a word.
   private func lookAround() async {
     while !Task.isCancelled {
+      if !center.isRecording { readSettings() }
       if writer.model == .unknown { loadModel() }
-      (views.current as? KeyboardViewController)?.dress(settings)  // in the first moments, iOS can deny the folder
+      (views.current as? KeyboardViewController)?.dress(choices)
+      tellTheApp()
       writer.readLeftOver()
       delivery.refresh()
       try? await Task.sleep(for: .seconds(2))
@@ -88,6 +122,7 @@ final class KeyboardProcess {
       modelGuard.forgive()
     } else {
       let last = center.recording
+      readSettings()
       center.tap()
       if center.recording != last { delivery.began(center.recording) }
     }
@@ -101,7 +136,6 @@ final class KeyboardProcess {
 
   func accept(_ offer: KeyRow.Offer) {
     switch offer {
-    case .undo: writer.undo()
     case .insert: delivery.insert()
     }
   }
@@ -149,7 +183,8 @@ final class KeyboardProcess {
     Task {
       for _ in 0..<20 {
         if let models = try? folder.folder("models") {
-          let name = settings.model
+          readSettings()
+          let name = choices.model
           if let model, model != name { modelGuard.forgive() }  // what went wrong with another one does not count
           model = name
           return writer.load(name) { try Self.load(models.appending(path: name)) }
@@ -178,7 +213,7 @@ final class KeyboardProcess {
     }
     guard views.current?.hasFullAccess == true else { return .noFullAccess }
     // A running keyboard keeps its old answer, so the one that the app wrote down counts as well.
-    let isAllowed = AVAudioApplication.shared.recordPermission == .granted || settings.mayUseMicrophone
+    let isAllowed = AVAudioApplication.shared.recordPermission == .granted || choices.mayUseMicrophone
     return isAllowed ? nil : .notAllowed
   }
 

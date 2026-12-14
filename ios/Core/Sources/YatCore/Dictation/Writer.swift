@@ -3,8 +3,8 @@ import Observation
 
 /// Turns dictations into text: guesses while the operator speaks, and the whole text afterwards.
 ///
-/// All sound goes into the journal first and is read from there, so the words survive when iOS ends this process. A new
-/// dictation can begin while the last one is still being read. The outcomes come in the order of the dictations, only
+/// All sound goes into the journal first, in pieces of 0.3 s, and is read from there. So the words survive when iOS ends
+/// this process. A new dictation can begin while the last one is still being read. The outcomes come in the order of the dictations, only
 /// without any sound there is nothing to wait for.
 @MainActor
 @Observable
@@ -29,25 +29,30 @@ public final class Writer {
   }
 
   public private(set) var model = Model.unknown
-  /// Whether a dictation is over and its text is not there yet.
-  public private(set) var isFinishing = false
-  /// Whether `undo` would bring a cancelled dictation back.
-  public private(set) var canUndo = false
+  /// Since when the operator waits for the text of a dictation that is over. Nil when all texts are there.
+  public private(set) var waitsSince: Date?
+  public var isFinishing: Bool { waitsSince != nil }
 
   /// What a dictation says so far, with its number and its ID in the journal.
   @ObservationIgnored public var onGuess: (Int, UUID, String) -> Void = { _, _, _ in }
   /// Every dictation ends once, with its number. Sound that another process has left behind has the number 0.
   @ObservationIgnored public var onEnd: (Int, Outcome) -> Void = { _, _ in }
+  /// What the operator has chosen. How a text is cleaned up is settled when its dictation begins.
+  @ObservationIgnored public var choices = Settings.Values()
 
   /// So much new sound is worth another guess. A read takes 0.1 s on an iPhone.
   private static let step = Sound.samples(0.3)
   private static let first = Sound.samples(0.6)
   /// After waiting for the model, there can be more sound than fits into the memory of a keyboard.
   private static let most = Sound.samples(60)
+  /// So long the end of a dictation waits for a journal that does not take it.
+  @ObservationIgnored var patience = Duration.seconds(60)
 
   private struct Dictation {
     var id = UUID()
     let number: Int
+    /// For the guesses and for the text. If they differed, the keyboard could not tell which words it has typed already.
+    let cleanup: Cleanup
     var resampler: Resampler?
     /// Samples in the journal, and how many of them the recognizer has.
     var stored = 0
@@ -62,21 +67,22 @@ public final class Writer {
 
   @ObservationIgnored private let events: Events
   @ObservationIgnored private let journal: Journal
+  @ObservationIgnored private let history: History
   @ObservationIgnored private let modelGuard: ModelGuard
   @ObservationIgnored private let recognizer = Recognizer()
   /// Of the model that was loaded last.
-  @ObservationIgnored private var name = ""
+  @ObservationIgnored public private(set) var name = ""
   /// Those without a text, oldest first.
   @ObservationIgnored private var dictations: [Dictation] = []
-  @ObservationIgnored private var cancelled: Dictation? { didSet { canUndo = cancelled != nil } }
   @ObservationIgnored private var isReading = false
   @ObservationIgnored private var renewing: Task<Void, Never>?
   /// How often this process has tried to read what was left behind.
   @ObservationIgnored private var tries: [UUID: Int] = [:]
 
-  public init(events: Events, journal: Journal, modelGuard: ModelGuard) {
+  public init(events: Events, journal: Journal, history: History, modelGuard: ModelGuard) {
     self.events = events
     self.journal = journal
+    self.history = history
     self.modelGuard = modelGuard
   }
 
@@ -105,8 +111,7 @@ public final class Writer {
 
   /// The operator has tapped, and the sound follows.
   public func begin(_ number: Int) {
-    forgetCancelled()
-    add(Dictation(number: number))
+    add(Dictation(number: number, cleanup: choices.cleanup))
   }
 
   public func add(_ samples: [Float], rate: Double, to number: Int) {
@@ -116,6 +121,8 @@ public final class Writer {
     let resampler = dictations[last].resampler ?? Resampler(from: rate)
     dictations[last].resampler = resampler
     dictations[last].unsaved += resampler.convert(samples)
+    // For every piece, iOS writes far more than its sound. A guess needs as much anyway.
+    guard dictations[last].unsaved.count >= Self.step else { return }
     save(last)
     read()
   }
@@ -139,36 +146,18 @@ public final class Writer {
     if !dictations[last].unsaved.isEmpty { save(last) }
     guard dictations[last].stored > 0 || dictations[last].problem != nil else { return end(dictations[last], .nothingHeard) }
     dictations[last].ended = .now
-    isFinishing = true
+    updateWait()
     read()
   }
 
-  /// The operator does not want this text. Its sound stays, until the next dictation begins or the operator leaves.
+  /// The operator does not want this text. Its sound is gone for good.
   public func cancel(_ number: Int) {
     guard let last = dictations.last, last.number == number else { return }
-    guard last.stored > 0 else { return end(last, .dropped) }
-    dictations.removeLast()
-    journal.cancel(last.id)
-    cancelled = last
-    modelGuard.cancelled(.dictating)
-  }
-
-  /// The operator wants the text after all.
-  public func undo() {
-    guard var dictation = cancelled else { return }
-    cancelled = nil
-    journal.restore(dictation.id)
-    dictation.ended = .now
-    add(dictation)
-    read()
-  }
-
-  public func forgetCancelled() {
-    guard let dictation = cancelled else { return }
-    cancelled = nil
-    journal.finish(dictation.id)
-    Task { await recognizer.forget(dictation.id) }
-    onEnd(dictation.number, .dropped)
+    if last.stored > 0 {
+      journal.finish(last.id)
+      Task { await recognizer.forget(last.id) }
+    }
+    end(last, .dropped)
   }
 
   /// Looks for sound that nobody takes care of, for example because iOS has ended its process. Call this every few seconds.
@@ -176,22 +165,31 @@ public final class Writer {
     guard model == .ready, dictations.isEmpty else { return }
     for id in journal.leftOver() where tries[id, default: 0] < 3 {
       tries[id, default: 0] += 1
-      add(Dictation(id: id, number: 0, ended: .now))
+      add(Dictation(id: id, number: 0, cleanup: choices.cleanup, ended: .now))
     }
     read()
   }
 
   private func add(_ dictation: Dictation) {
     dictations.append(dictation)
-    isFinishing = dictations.contains { $0.ended != nil }
+    updateWait()
     modelGuard.began(.dictating)
     if renewing == nil { renewing = Task { await renew() } }
+  }
+
+  private func updateWait() {
+    let oldest = dictations.lazy.compactMap(\.ended).first
+    waitsSince = oldest.map { Date.now - (ContinuousClock.now - $0) / .seconds(1) }
   }
 
   /// Another process reads sound that nobody has touched for 10 s. This sound is not left behind, it only waits.
   private func renew() async {
     while !dictations.isEmpty {
-      for dictation in dictations { journal.renew(dictation.id) }
+      for place in dictations.indices {
+        if dictations[place].ended != nil, !dictations[place].unsaved.isEmpty { save(place) }
+        journal.renew(dictations[place].id)
+      }
+      read()
       try? await Task.sleep(for: .seconds(1))
     }
     renewing = nil
@@ -199,7 +197,7 @@ public final class Writer {
 
   private func end(_ dictation: Dictation, _ outcome: Outcome) {
     dictations.removeAll { $0.id == dictation.id }
-    isFinishing = dictations.contains { $0.ended != nil }
+    updateWait()
     if case .text = outcome { modelGuard.completed(.dictating) } else { modelGuard.cancelled(.dictating) }
     onEnd(dictation.number, outcome)
   }
@@ -209,7 +207,10 @@ public final class Writer {
   /// One read at a time, the oldest dictation first.
   private func read() {
     guard !isReading, model == .ready, let next = dictations.first else { return }
-    if next.ended == nil {
+    if let ended = next.ended {
+      // Without its end, the text would look whole. `renew` tries to save it once a second.
+      if !next.unsaved.isEmpty, ContinuousClock.now - ended < patience { return }
+    } else {
       let isWorthIt = next.stored - next.read >= (next.read == 0 ? Self.first : Self.step)
       guard isWorthIt, next.problem == nil, modelGuard.hasRoomForRead() else { return }
     }
@@ -236,19 +237,27 @@ public final class Writer {
 
   private func guess(_ dictation: Dictation, adding sound: [Float]) async {
     let start = ContinuousClock.now
-    let text = try? await recognizer.guess(dictation.id, adding: sound)  // after an error, the sound is still there
+    let heard = try? await recognizer.guess(dictation.id, adding: sound)  // after an error, the sound is still there
+    let slowestRead = max(dictation.slowestRead, ContinuousClock.now - start)
+    let text = await Self.clean(heard ?? "", dictation.cleanup)
     // Without a place, it was cancelled meanwhile.
     guard let place = dictations.firstIndex(where: { $0.id == dictation.id }) else { return }
-    dictations[place].slowestRead = max(dictation.slowestRead, ContinuousClock.now - start)
-    if let text, !text.isEmpty { onGuess(dictation.number, dictation.id, text) }
+    dictations[place].slowestRead = slowestRead
+    if !text.isEmpty { onGuess(dictation.number, dictation.id, text) }
   }
 
   private func finish(_ dictation: Dictation, adding sound: [Float]) async {
     let outcome: Outcome
     do {
-      let text = try await text(of: dictation, adding: sound)
-      if text.isEmpty { journal.finish(dictation.id) } else { try journal.store(text, for: dictation.id) }
-      log("text.ready", dictation, ["words": .number(Double(text.split(separator: " ").count))])  // never the words themselves
+      let heard = try await text(of: dictation, adding: sound)
+      let text = await Self.clean(heard, dictation.cleanup)
+      if text.isEmpty {
+        journal.finish(dictation.id)
+      } else if try journal.store(text, for: dictation.id) {
+        history.add(History.Entry(id: dictation.id, text: text, model: name))
+      }
+      let words = Self.words(text)
+      log("text.ready", dictation, ["words": .number(words), "cleaned": .number(Self.words(heard) - words)])  // never the words themselves
       outcome = text.isEmpty ? .nothingHeard : .text(dictation.id, text)
     } catch {
       await recognizer.forget(dictation.id)
@@ -257,6 +266,11 @@ public final class Writer {
     }
     end(dictation, outcome)
   }
+
+  /// Not on the main thread: an entry in the dictionary goes over the whole text.
+  @concurrent nonisolated private static func clean(_ text: String, _ cleanup: Cleanup) async -> String { cleanup.clean(text) }
+
+  nonisolated private static func words(_ text: String) -> Double { Double(text.split(separator: " ").count) }
 
   /// An error can be temporary, so it tries twice. After that, only loading the model again can help.
   private func text(of dictation: Dictation, adding sound: [Float]) async throws -> String {

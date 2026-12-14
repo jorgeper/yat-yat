@@ -22,8 +22,6 @@ public final class Journal: Sendable {
   /// The files of a dictation, named by its ID. `cleanUp` deletes them in this order.
   private enum Kind: String, CaseIterable {
     case sound = "pcm"
-    /// Sound that the operator does not want, as long as they can still take that back.
-    case cancelled
     /// What the dictation has typed into a text field so far.
     case typing
     case text = "json"
@@ -82,15 +80,6 @@ public final class Journal: Sendable {
     if let sound = try? url(id, .sound) { utimes(sound.path, nil) }
   }
 
-  /// From now on nobody reads the sound, and nobody offers its words.
-  public func cancel(_ id: UUID) {
-    move(id, from: .sound, to: .cancelled)
-    remove(id, .typing)
-  }
-
-  /// The operator wants it after all.
-  public func restore(_ id: UUID) { move(id, from: .cancelled, to: .sound) }
-
   /// If iOS ends this process, the next one can complete what stands in the text field.
   public func note(_ typing: Typing, of id: UUID) {
     guard !exists(id, .done) else { return }  // another process has finished it while iOS had frozen this one
@@ -100,8 +89,9 @@ public final class Journal: Sendable {
   /// Nobody has read the sound yet, and the operator has not discarded it.
   public func needsText(_ id: UUID) -> Bool { !exists(id, .text) && !exists(id, .done) }
 
-  /// If another process was first, its text stays.
-  public func store(_ text: String, for id: UUID) throws {
+  /// False if another process was first. Its text stays, or is finished already.
+  @discardableResult
+  public func store(_ text: String, for id: UUID) throws -> Bool {
     let (draft, place) = try (url(UUID(), .draft), url(id, .text))
     defer { try? FileManager.default.removeItem(at: draft) }
     try JSONEncoder().encode(Text(text: text, date: dates(id, .sound).created)).write(to: draft)
@@ -109,6 +99,7 @@ public final class Journal: Sendable {
     let isFirst = renamex_np(draft.path, place.path, UInt32(RENAME_EXCL)) == 0
     guard isFirst || errno == EEXIST else { throw Errno(rawValue: errno) }
     remove(id, .sound)
+    return isFirst && !exists(id, .done)
   }
 
   /// True for one caller only, who may insert the text without asking the operator. Never true once it is finished.
@@ -121,7 +112,7 @@ public final class Journal: Sendable {
   /// Inserted or discarded. The mark stays, because a frozen process can still come back with sound or a text.
   public func finish(_ id: UUID) {
     try? Data().write(to: url(id, .done))
-    for kind in [Kind.sound, .cancelled, .typing, .text] { remove(id, kind) }  // the words can be private
+    for kind in [Kind.sound, .typing, .text] { remove(id, kind) }  // the words can be private
   }
 
   /// Texts that are stored and not finished, oldest first.
@@ -145,10 +136,8 @@ public final class Journal: Sendable {
   public func cleanUp(now: Date = .now) {
     // Sound can remain beside a text if its process was ended, or was frozen and went on writing.
     for id in dictations(with: .sound) where !needsText(id) { remove(id, .sound) }
-    // Who has left the keyboard cannot take a cancel back. Its process would have deleted this, but iOS ended it.
-    for id in dictations(with: .cancelled) where dates(id, .cancelled).touched < now - 3_600 { remove(id, .cancelled) }
     // A text can come after its mark, from a process that was frozen. The mark stays and turns away the next one.
-    for kind in [Kind.text, .typing] { for id in dictations(with: kind) where exists(id, .done) { remove(id, kind) } }
+    for kind in [Kind.text, .typing, .claim] { for id in dictations(with: kind) where exists(id, .done) { remove(id, kind) } }
     let all = waiting()
     for text in all.dropLast(50) { remove(text.id, .text) }
 
@@ -167,10 +156,10 @@ public final class Journal: Sendable {
     (try? Data(contentsOf: url(id, kind))).flatMap { try? JSONDecoder().decode(Content.self, from: $0) }
   }
 
+  /// The keyboard asks every two seconds, and there can be hundreds of marks.
   private func dictations(with kind: Kind) -> [UUID] {
-    let files = try? FileManager.default.contentsOfDirectory(at: folder(), includingPropertiesForKeys: nil)
-    return (files ?? []).filter { $0.pathExtension == kind.rawValue }
-      .compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) }
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder().path)) ?? []
+    return names.compactMap { $0.hasSuffix(".\(kind.rawValue)") ? UUID(uuidString: String($0.prefix(36))) : nil }
   }
 
   /// A file that is gone counts as new: another process has just dealt with it.
@@ -191,6 +180,5 @@ public final class Journal: Sendable {
   private func exists(_ id: UUID, _ kind: Kind) -> Bool {
     (try? url(id, kind)).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
   }
-  private func move(_ id: UUID, from old: Kind, to new: Kind) { try? FileManager.default.moveItem(at: url(id, old), to: url(id, new)) }
   private func remove(_ id: UUID, _ kind: Kind) { try? FileManager.default.removeItem(at: url(id, kind)) }
 }

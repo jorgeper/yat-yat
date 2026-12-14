@@ -14,8 +14,9 @@ public protocol Microphone: AnyObject {
 }
 
 public enum MicrophoneEvent: Equatable, Sendable {
-  /// The microphone is open. Real sound can still take a moment.
-  case opened(device: String)
+  /// The microphone is open. Real sound can still take a moment. A name would be too much: that of wireless headphones often
+  /// holds the name of their owner.
+  case opened(isWireless: Bool)
   /// One channel, values from -1 to 1.
   case sound([Float], rate: Double)
   /// The microphone is released.

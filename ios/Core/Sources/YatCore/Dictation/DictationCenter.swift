@@ -29,10 +29,16 @@ public final class DictationCenter {
   }
 
   public private(set) var phase = Phase.ready
-  /// How loud it is now, from 0 to 1 as a person hears it.
+  /// How loud it is now, from 0 to 1 as a person hears it. Goes with the old keys.
   public private(set) var level = 0.0
+  /// When the operator has tapped for the running dictation, or for the last one.
+  public private(set) var askedAt: Date?
   /// When the first sound of the running dictation arrived.
   public private(set) var listeningSince: Date?
+  /// Whether the operator did not want the running dictation, or the last one.
+  public private(set) var isCancelled = false
+  /// All sound that the microphone hears, and its rate.
+  @ObservationIgnored public var onSound: ([Float], Double) -> Void = { _, _ in }
 
   @ObservationIgnored private let microphone: any Microphone
   @ObservationIgnored private let writer: Writer
@@ -46,7 +52,6 @@ public final class DictationCenter {
   @ObservationIgnored private var lastVoice = ContinuousClock.now
   /// What the running recording was like so far. Nil until its first sound.
   @ObservationIgnored private var summary: (seconds: Double, loudest: Float, quietest: Float)?
-  @ObservationIgnored private var isCancelled = false
   @ObservationIgnored private var watch: Task<Void, Never>?
 
   public init(microphone: any Microphone, writer: Writer, events: Events, limits: Limits = Limits()) {
@@ -66,11 +71,13 @@ public final class DictationCenter {
     }
   }
 
-  /// The operator does not want the text of this dictation.
+  /// The operator does not want the text of this dictation. Its sound goes at once: the microphone takes a moment to
+  /// close, and iOS can end this process before that.
   public func cancel() {
     guard isRecording else { return }
     isCancelled = true
     stop(because: "cancelled")
+    writer.cancel(recording)
   }
 
   /// The keyboard left the screen. iOS takes the microphone away then, so the dictation ends here.
@@ -89,7 +96,7 @@ public final class DictationCenter {
   private func start() {
     recording += 1
     isCancelled = false
-    asked = .now
+    (asked, askedAt) = (.now, .now)
     phase = .starting
     log("mic.start")
     writer.begin(recording)
@@ -107,8 +114,8 @@ public final class DictationCenter {
   private func received(_ event: MicrophoneEvent, of recording: Int) {
     guard recording == self.recording, isRecording else { return }
     switch event {
-    case .opened(let device):
-      log("mic.opened", ["device": .text(device)])
+    case .opened(let isWireless):
+      log("mic.opened", ["wireless": .flag(isWireless)])
     case .sound(let samples, let rate):
       heard(samples, rate: rate)
     case .closed(let reason):
@@ -138,6 +145,7 @@ public final class DictationCenter {
     self.summary = summary
     if phase == .starting || phase == .interrupted { phase = .listening }
     level = Self.loudness(samples)
+    onSound(samples, rate)
   }
 
   private func begin() -> (seconds: Double, loudest: Float, quietest: Float) {
@@ -170,17 +178,13 @@ public final class DictationCenter {
   }
 
   private func end(_ phase: Phase) {
-    if isCancelled { writer.cancel(recording) } else { writer.end(recording) }
+    if !isCancelled { writer.end(recording) }
     watch?.cancel()
     watch = nil
     summary = nil
-    level = 0
     listeningSince = nil
+    level = 0
     self.phase = phase
-  }
-
-  private func log(_ event: String, _ values: [String: Events.Value] = [:]) {
-    events.log(event, values.merging(["recording": .number(Double(recording))]) { $1 })
   }
 
   /// From silence at -60 dB to loud speech at -10 dB.
@@ -188,5 +192,9 @@ public final class DictationCenter {
     let power = samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)
     let decibels = 10 * log10(Double(max(power, 1e-10)))
     return min(1, max(0, (decibels + 60) / 50))
+  }
+
+  private func log(_ event: String, _ values: [String: Events.Value] = [:]) {
+    events.log(event, values.merging(["recording": .number(Double(recording))]) { $1 })
   }
 }

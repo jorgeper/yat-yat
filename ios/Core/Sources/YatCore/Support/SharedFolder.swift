@@ -20,9 +20,11 @@ public struct SharedFolder: Sendable {
     guard let url = locate() else { throw CocoaError(.fileNoSuchFile) }
     var folder = url.appending(path: name, directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try folder.setResourceValues(values)
+    var values = try folder.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    if values.isExcludedFromBackup != true {
+      values.isExcludedFromBackup = true
+      try folder.setResourceValues(values)
+    }
     return folder
   }
 }

@@ -171,21 +171,6 @@ struct DeliveryTests {
     #expect(controller.field.before == "Hello")
     hear(1, id, "And goodbye", "And goodbye")
     #expect(controller.field.before == "Hello", "words of a cancelled dictation appear")
-    try end(1, id, "And goodbye.")  // after an undo
-    #expect(controller.field.before == "Hello and goodbye.")
-  }
-
-  /// What was sent is gone, or stands in the line above.
-  @Test func anUndoBringsBackOnlyWhatTheCancelTook() throws {
-    let id = begin(1)
-    hear(1, id, "Hi Ann", "Hi Ann", "Hi Ann")
-    controller.field.before += "\n"
-    hear(1, id, "Hi Ann, how are", "Hi Ann, how are")
-    #expect(controller.field.before == "Hi Ann\nhow are")
-    delivery.cancelled(1)
-    #expect(controller.field.before == "Hi Ann\n")
-    try end(1, id, "Hi Ann, how are you?")
-    #expect(controller.field.before == "Hi Ann\nhow are you?")
   }
 
   /// iOS drops an edit without an error while it takes the keyboard away.

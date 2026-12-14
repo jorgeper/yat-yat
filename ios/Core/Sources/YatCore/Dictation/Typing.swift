@@ -28,8 +28,8 @@ public struct Typing: Codable, Equatable, Sendable {
   private var lastSettled = ""
   /// What the field has shown of `text`. iOS drops what is typed while it takes the keyboard away, without an error.
   private var seen = ""
-  /// Some apps never show what was typed.
-  private var isBlind = false
+  /// The end of what the field went on showing after something was typed. Some are slow to show that, and others never do.
+  private var stale: String?
 
   /// So much of the field is enough to recognize a place. iOS reports long texts only in part.
   private static let enough = 40
@@ -51,13 +51,14 @@ public struct Typing: Codable, Equatable, Sendable {
     let isPause = repeats == 2 && known == words.count
     // When two guesses agree only on the beginning of a correction, all words behind it would be gone for a moment.
     let hasNews = known < trusted.count && trusted.count + 1 >= words.count
-    guard field.isReadable, !isBlind, hasNews || isPause else { return Edit() }
+    guard field.isReadable, stale == nil, hasNews || isPause else { return Edit() }
     // New signs behind old words can wait for the whole text, except behind the last one, which had none yet.
     let stays = min(known, max(0, words.count - 1))
     words = Array(words.prefix(stays) + trusted.dropFirst(stays))
+    var text = words.joined(separator: " ")
     let signs = CharacterSet.punctuationCharacters.subtracting(["%", ")", "\""])
-    let text = words.joined(separator: " ")
-    return edit(to: isPause ? text : text.trimmingCharacters(in: signs), in: field)
+    while !isPause, let last = text.unicodeScalars.last, signs.contains(last) { text.unicodeScalars.removeLast() }
+    return edit(to: text, in: field)
   }
 
   /// Types the whole text when the dictation is over.
@@ -110,18 +111,21 @@ public struct Typing: Codable, Equatable, Sendable {
       seen = text
       return
     }
-    let shown = field.before ?? ""
+    // This goes into the journal, so it holds no more of what else is written there than it needs.
+    let shown = String((field.before ?? "").suffix(Self.enough))
     if !text.isEmpty {
-      isBlind = seen.isEmpty && shown.suffix(Self.enough) == before  // as if nothing had been typed
+      if seen.isEmpty, shown == before { stale = shown }  // as if nothing had been typed
       seen = ""
       settled += Self.words(text).count
       lastSettled = Self.words(text).last ?? ""
-      before += text
+      before = String((before + text).suffix(Self.enough))
       text = ""
       words = []
       guessed = []
     }
-    if !isBlind || !shown.isEmpty { before = String(shown.suffix(Self.enough)) }
+    guard shown != stale else { return }
+    stale = nil
+    before = shown
   }
 
   private mutating func edit(to words: String, in field: Insertion.Field) -> Edit {

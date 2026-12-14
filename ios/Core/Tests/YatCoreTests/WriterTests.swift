@@ -102,52 +102,31 @@ final class WriterTests {
 
   // MARK: Cancelling
 
-  @Test func aCancelledDictationCanComeBack() async throws {
+  /// Even in the middle of a guess, which comes back after the sound is gone.
+  @Test func aCancelledDictationIsGoneAtOnce() async throws {
     writer.load("ultra") { SlowReader() }
-    let sound = FakeReader.sound(words: 12)
+    try await until { writer.model == .ready }
     writer.begin(1)
-    writer.add(Array(sound[..<(sound.count / 2)]), rate: 16_000, to: 1)  // is being read in this moment
+    writer.add(FakeReader.sound(words: 5), rate: 16_000, to: 1)  // is being read in this moment
     await Task.yield()
-    writer.add(Array(sound[(sound.count / 2)...]), rate: 16_000, to: 1)
     writer.cancel(1)
-    #expect(writer.canUndo)
-    #expect(!writer.isFinishing)
-    try await Task.sleep(for: .seconds(0.5))
-    #expect(outcomes.isEmpty)
-    #expect(journal.waiting().isEmpty)
-    #expect(journal.leftOver(now: .now + 60).isEmpty, "the next keyboard would offer it")
-
-    writer.undo()
-    #expect(!writer.canUndo)
-    #expect(writer.isFinishing)
-    try await until { !outcomes.isEmpty }
-    #expect(outcomes == [1: FakeReader.text(words: 12)])
-  }
-
-  enum Goodbye: CaseIterable { case nextDictation, leaving }
-
-  @Test(arguments: Goodbye.allCases)
-  func aCancelledDictationIsGoneForGood(after goodbye: Goodbye) async throws {
-    writer.load("ultra") { FakeReader() }
-    writer.begin(1)
-    writer.add(FakeReader.sound(words: 5), rate: 16_000, to: 1)
-    writer.cancel(1)
-    switch goodbye {
-    case .nextDictation: writer.begin(2)
-    case .leaving: writer.forgetCancelled()
-    }
-    #expect(!writer.canUndo)
     #expect(outcomes == [1: "dropped"])
+    #expect(!writer.isFinishing)
     #expect(try sounds().isEmpty)
-    writer.undo()
-    #expect(!writer.isFinishing)
+    writer.cancel(1)  // there is nothing left to cancel
+    try await Task.sleep(for: .seconds(0.5))
+    #expect(outcomes == [1: "dropped"])
+    #expect(journal.waiting().isEmpty && journal.leftOver(now: .now + 60).isEmpty, "the next keyboard would offer it")
+    say(words: 3, as: 2)
+    try await until { outcomes.count == 2 }
+    #expect(outcomes[2] == FakeReader.text(words: 3), "the next one has words of the cancelled one")
   }
 
-  @Test func aCancelWithoutSoundLeavesNothing() {
+  @Test func aCancelWithoutSoundLeavesNothing() throws {
     writer.begin(1)
     writer.cancel(1)
     #expect(outcomes == [1: "dropped"])
-    #expect(!writer.canUndo)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.folder("journal").path).isEmpty)
   }
 
   // MARK: When iOS ends or freezes the keyboard
@@ -286,6 +265,40 @@ final class WriterTests {
     #expect(outcomes == [1: FakeReader.text(words: 30)])
   }
 
+  /// Without its last words, the text would look whole.
+  @Test func aTextWaitsForItsLastWords() async throws {
+    writer.load("ultra") { FakeReader() }
+    let sound = FakeReader.sound(words: 6)
+    writer.begin(1)
+    writer.add(Array(sound.dropLast(16_000)), rate: 16_000, to: 1)
+    let file = try #require(try sounds().first)
+    try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+    writer.add(sound.suffix(16_000), rate: 16_000, to: 1)
+    writer.end(1)
+    try await Task.sleep(for: .seconds(1.5))
+    #expect(outcomes.isEmpty)
+    #expect(try Date.now.timeIntervalSince(#require(writer.waitsSince)) > 1.4)
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    try await until { !outcomes.isEmpty }
+    #expect(outcomes == [1: FakeReader.text(words: 6)])
+    #expect(writer.waitsSince == nil)
+  }
+
+  /// With 23 pieces a second, an iPhone Duo wrote a gigabyte in 70 minutes.
+  @Test func keepsTheSoundInPiecesThatAreWorthIt() {
+    let sound = [Float](repeating: 0.1, count: 16_000)
+    func kept() -> Int { (try? sounds())?.first.flatMap { try? Data(contentsOf: $0) }.map { $0.count / 2 } ?? 0 }
+    writer.begin(1)
+    var sizes: [Int] = []
+    for piece in 0..<10 {
+      writer.add(Array(sound[(piece * 1_600)...].prefix(1_600)), rate: 16_000, to: 1)
+      sizes.append(kept())
+    }
+    #expect(sizes == [0, 0, 4_800, 4_800, 4_800, 9_600, 9_600, 9_600, 14_400, 14_400])
+    writer.end(1)
+    #expect(kept() == 16_000, "the last syllable is missing")
+  }
+
   /// A hole in the middle would change what was said, and nobody would notice.
   @Test func whenNothingCanBeKeptForAMinuteTheSoundEndsThere() async throws {
     let sound = FakeReader.sound(words: 5)
@@ -303,6 +316,7 @@ final class WriterTests {
   }
 
   @Test func soundThatCannotBeKeptIsAProblemTheOperatorHearsOf() async throws {
+    writer.patience = .milliseconds(100)
     writer.load("ultra") { FakeReader() }
     let journal = try folder.folder("journal")
     try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journal.path)
@@ -323,9 +337,6 @@ final class WriterTests {
       end(1)
       try await until { endings() == 0 }
     }
-    writer.undo()
-    #expect(endings() == 1)
-    try await until { endings() == 0 }
   }
 
   @Test func onlyATextForgivesEarlierEndings() async throws {
@@ -374,12 +385,59 @@ final class WriterTests {
     #expect(!events.contains("w1"))
   }
 
+  // MARK: What the operator has chosen
+
+  /// If only the text were cleaned, the keyboard could not tell which words it has typed already.
+  @Test func guessesAndTextAreCleanedAlike() async throws {
+    writer.choices.fillers = ["w2"]
+    writer.choices.dictionary = [Cleanup.Entry(heard: "w4", written: "four")]
+    writer.load("ultra") { FakeReader() }
+    writer.begin(1)
+    writer.choices.fillers = []  // counts for the next dictation
+    writer.add(FakeReader.sound(words: 5), rate: 16_000, to: 1)
+    try await until { guesses[1] == "w1 w3 four w5" }
+    writer.end(1)
+    try await until { !outcomes.isEmpty }
+    #expect(outcomes == [1: "w1 w3 four w5"])
+    #expect(try events().contains("\"cleaned\":1,"))
+    say(words: 3, as: 2)
+    try await until { outcomes.count == 2 }
+    #expect(outcomes[2] == "w1 w2 w3")
+  }
+
+  @Test func aDictationOfNothingButFillersIsNothing() async throws {
+    writer.choices.fillers = ["w1", "w2"]
+    Settings(folder).keepsHistory = true
+    writer.load("ultra") { FakeReader() }
+    try await until { writer.model == .ready }  // so there is a guess before the text
+    say(words: 2, as: 1)
+    try await until { !outcomes.isEmpty }
+    #expect(outcomes == [1: "nothing"])
+    #expect(guesses.isEmpty)
+    #expect(journal.waiting().isEmpty)
+    #expect(History(folder).entries().isEmpty)
+  }
+
+  /// The app can switch it off while iOS has frozen the keyboard, with a text on its way. So only the file counts.
+  @Test func keepsTextsOnlyWhenTheOperatorWantsThat() async throws {
+    let app = Settings(folder)
+    writer.load("ultra") { FakeReader() }
+    for (words, keepsHistory) in [(1, false), (2, true), (3, false)] {
+      writer.choices.keepsHistory = !keepsHistory  // an old copy
+      app.keepsHistory = keepsHistory
+      say(words: words, as: words)
+      try await until { outcomes.count == words }
+    }
+    #expect(History(folder).entries().map(\.text) == ["w1 w2"])
+    #expect(History(folder).entries().first?.model == "ultra")
+  }
+
   // MARK: Helpers
 
   /// `process` is a number that no real process has, so it counts as ended as soon as somebody else asks.
   private static func makeWriter(_ folder: SharedFolder, memory: @escaping @Sendable () -> Memory = Memory.now) -> Writer {
     Writer(
-      events: Events(process: "test", in: folder), journal: Journal(folder),
+      events: Events(process: "test", in: folder), journal: Journal(folder), history: History(folder),
       modelGuard: ModelGuard(folder, system: "", process: 1_000_000, memory: memory))
   }
 
@@ -409,7 +467,7 @@ final class WriterTests {
 
   private func sounds() throws -> [URL] {
     try FileManager.default.contentsOfDirectory(at: url.appending(path: "journal"), includingPropertiesForKeys: nil)
-      .filter { ["pcm", "cancelled"].contains($0.pathExtension) }
+      .filter { $0.pathExtension == "pcm" }
   }
 
   private func until(_ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation) async throws {

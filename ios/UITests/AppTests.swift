@@ -9,6 +9,7 @@ final class AppTests: KeyboardTestCase {
     let mirror = try XCTUnwrap(ProcessInfo.processInfo.environment["MIRROR"], "run the tests with script/test")
     let model = app.descendants(matching: .any).matching(identifier: "ultra").firstMatch
     try? FileManager.default.removeItem(at: folder("models"))
+    try endProcess(currentProcess())  // it can still have the model, or be loading it at this moment
 
     showKeyboard(in: app, field: openTryField())
     waitForKey("No speech model. Get it in the YatYat app", in: app)

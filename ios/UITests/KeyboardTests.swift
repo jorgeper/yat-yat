@@ -19,8 +19,8 @@ final class KeyboardTests: KeyboardTestCase {
     XCTAssertEqual(keyboard.frame, frame, "the height changes while it listens")
 
     messages.buttons["cancel"].tap()
-    XCTAssertTrue(messages.buttons["undo"].appears(within: 5), "a cancelled dictation cannot come back")
-    XCTAssertEqual(keys(of: keyboard), left + ["undo", "delete", "return"])
+    XCTAssertTrue(messages.buttons["delete"].appears(within: 5), "the keys do not come back")
+    XCTAssertEqual(keys(of: keyboard), left + ["delete", "return"])
     XCTAssertEqual(keyboard.frame, frame, "the height changes after listening")
   }
 

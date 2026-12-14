@@ -56,11 +56,12 @@ struct ModelGuardTests {
   }
 
   /// iOS may need none any more, and only the operator can decide to try.
-  @Test func storageIsNoReasonAfterASecondTap() {
+  @Test(arguments: [{ $0.forgive() }, { $0.expectsPreparedModel() }] as [@Sendable (ModelGuard) -> Void])
+  func storageIsNoReasonAfterASecondTapOrWithAPreparedModel(then: @Sendable (ModelGuard) -> Void) {
     let keyboard = ModelGuard(noFolder, system: "")
     let phone = Surroundings(limit: 177, left: 150, freeStorage: 2.9, isCacheWritable: true)
     #expect(keyboard.refusal(before: phone) == .storageFull(2.9))
-    keyboard.forgive()
+    then(keyboard)
     #expect(keyboard.refusal(before: phone) == nil)
   }
 

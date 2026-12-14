@@ -22,7 +22,8 @@ struct DictationCenterTests {
   init() {
     folder = SharedFolder(url: .temporaryDirectory.appending(path: UUID().uuidString))
     events = Events(process: "test", in: folder)
-    writer = Writer(events: events, journal: Journal(folder), modelGuard: ModelGuard(folder, system: ""))
+    writer = Writer(
+      events: events, journal: Journal(folder), history: History(folder), modelGuard: ModelGuard(folder, system: ""))
   }
 
   private func makeCenter(
@@ -35,13 +36,16 @@ struct DictationCenterTests {
 
   @Test func aDictationFromTapToTap() throws {
     let center = makeCenter()
+    var heard = 0
+    center.onSound = { heard += Int(Double($0.count) / $1 * 1_000) }
     center.tap()
     #expect(center.phase == .starting)
-    microphone.send(.opened(device: "iPhone Microphone"))
+    microphone.send(.opened(isWireless: false))
     #expect(center.phase == .starting, "an open microphone can still be deaf")
     microphone.send(sound)
     microphone.send(sound)
     #expect(center.phase == .listening)
+    #expect(heard == 20)
     #expect(center.level > 0)
     #expect(center.listeningSince != nil)
 
@@ -151,23 +155,44 @@ struct DictationCenterTests {
     #expect(try stopReasons() == ["tap", "cancelled"])
   }
 
-  @Test func aCancelledDictationHasNoTextButCanComeBack() throws {
+  @Test func aCancelledDictationHasNoText() throws {
     let center = makeCenter()
     center.cancel()
     #expect(microphone.stopped.isEmpty)
-    for end in [[center.cancel], [center.tap, center.cancel], [center.tap]] {
+    for (end, hasText) in [([center.cancel], false), ([center.tap, center.cancel], false), ([center.tap], true)] {
       center.tap()
-      #expect(!writer.canUndo, "the next dictation has begun")
       microphone.send(sound)
       for tap in end { tap() }  // ✕ counts as long as it is there
       microphone.send(.closed(reason: "stopped"))
       center.cancel()  // too late to change anything
       #expect(center.phase == .ready)
-      #expect(writer.canUndo == (end.count == 2 || end.count == 1 && center.recording == 1))
-      #expect(writer.isFinishing != writer.canUndo)
+      #expect(writer.isFinishing == hasText)
     }
     #expect(microphone.stopped == [1, 2, 3])
     #expect(try stopReasons() == ["cancelled", "tap", "tap"])
+  }
+
+  /// Closing the microphone takes a moment, and iOS can end the keyboard in it. The next one would read what is there.
+  @Test func aCancelDeletesTheSoundAtOnce() throws {
+    let center = makeCenter(), second = MicrophoneEvent.sound([Float](repeating: 0.1, count: 16_000), rate: 16_000)
+    var outcomes = 0
+    writer.onEnd = { _, _ in outcomes += 1 }
+    func sounds() throws -> Int {
+      try FileManager.default.contentsOfDirectory(atPath: folder.folder("journal").path).count { $0.hasSuffix(".pcm") }
+    }
+    for isOver in [false, true] {
+      center.tap()
+      microphone.send(second)
+      if isOver { center.tap() }
+      #expect(try sounds() == 1)
+      center.cancel()
+      #expect(center.phase == .stopping)
+      #expect(try sounds() == 0)
+      microphone.send(second)
+      microphone.send(.closed(reason: "stopped"))
+      #expect(try sounds() == 0, "the last sound comes after the cancel")
+    }
+    #expect(outcomes == 2)
   }
 
   @Test func hidingTheKeyboardStopsTheRecording() throws {
@@ -192,6 +217,11 @@ struct DictationCenterTests {
     #expect(center.level == 0)
     microphone.send(sound)
     #expect(center.phase == .listening)
+  }
+
+  @Test(arguments: [(0, 0), (0.001, 0), (0.01, 0.4), (0.3162, 1), (1, 1)] as [(Float, Double)])
+  func loudnessFollowsTheEar(amplitude: Float, expected: Double) {
+    #expect(abs(DictationCenter.loudness([amplitude, -amplitude]) - expected) < 0.01)
   }
 
   @Test func missingSoundEndsTheRecording() async throws {
@@ -233,11 +263,6 @@ struct DictationCenterTests {
     microphone.send(sound)
     try await until { center.phase == .stopping }
     #expect(try stopReasons() == ["longest dictation"])
-  }
-
-  @Test(arguments: [(0, 0), (0.001, 0), (0.01, 0.4), (0.3162, 1), (1, 1)] as [(Float, Double)])
-  func loudnessFollowsTheEar(amplitude: Float, expected: Double) {
-    #expect(abs(DictationCenter.loudness([amplitude, -amplitude]) - expected) < 0.01)
   }
 
   // MARK: Helpers

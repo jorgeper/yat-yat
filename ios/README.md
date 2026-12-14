@@ -16,9 +16,11 @@ keys, the words that appear while you speak, and the download of the model have 
    after you said it.
 3. Tap again. The final text corrects what was understood wrong at first.
 
-While you speak, a cancel key takes the place of delete. It takes the words back, and an undo key can still rescue them.
+While you speak, a cancel key takes the place of delete. It throws the words away.
 The hide key lets the text finish before the keyboard goes away. If you leave in the middle of a dictation, the words are
 kept. Back in the same place, the text completes itself. Anywhere else, the keyboard offers the missing words.
+
+Filler words such as "uh" and "äh" are left out, and so is a word like "and" when you say it twice in a row.
 
 The app is small. A welcome leads through what iOS wants you to allow, and fetches the speech model. After that, the app
 is there to choose the speech model and one of six themes for the keys, such as Matrix.
@@ -28,7 +30,8 @@ tried so far.
 
 iOS does not let a keyboard open the microphone. So YatYat records through a tiny hidden web page inside the keyboard.
 Why this works, what else iOS allows, and what was measured is in
-[the design document](docs/design/2026-12-13-offline-dictation-keyboard.md).
+[the design of the keyboard](docs/design/2026-12-13-offline-dictation-keyboard.md). Next, app and keyboard get the look of
+Yat Yat, a dictation app for the Mac. That is in [Yat Yat on the iPhone](docs/design/2026-12-13-yat-yat-on-the-iphone.md).
 
 ## Run the tests
 
@@ -89,16 +92,19 @@ script/events
 | `App` | The app: welcome and setup, speech model, themes |
 | `Keyboard` | The keyboard: what the keys do, how the words get into the text field, and `Microphone.html`, the web page that records |
 | `Look` | The row of keys and its themes, for both the keyboard and the app |
-| `Core` | Swift package for app, keyboard and Mac: speech model, live text, the journal that keeps what was said, the memory guard, the download, and the Mac tool `yat`. Its tests run on the Mac |
+| `Core` | Swift package for app, keyboard and Mac: speech model, live words, clean-up, the journal that keeps what was said, the memory guard, the download, the effects of Yat Yat, and the Mac tool `yat`. Its tests run on the Mac |
 | `KeyboardTests` | Tests of the keyboard's parts in a simulator, such as the web page in Apple's real web engine |
 | `UITests` | Tests that use the keyboard as a person does |
 | `script` | The commands above and their helpers |
-| `docs/design` | The design document |
+| `docs/design` | The two design documents |
 | `models.json` | Where the speech model comes from, and the checksum of every file |
 | `Models`, `Recordings` | Made by `script/fetch`, not in git |
 | `project.yml` | The settings from which `xcodegen` makes the Xcode project |
 
 ## Credits
+
+The effects and the rules of the clean-up come from [Yat Yat](https://github.com/jorgeper/yat-yat) by Jorge Pereira, under
+the MIT license. Its text is in `Licenses`.
 
 The speech model is Parakeet Ultra: NVIDIA's Parakeet v3, trained further by Moondream, in FluidInference's version for
 Core ML, Apple's machine learning library. The recordings are LibriSpeech. All of them are licensed CC BY 4.0.

@@ -221,7 +221,7 @@ final class WebMicrophone: NSObject, Microphone {
     case "opened":
       let steps = (body["steps"] as? [String: Double] ?? [:]).mapValues { Events.Value.number($0) }
       events.log("web.opened", steps)
-      onEvent?(number, .opened(device: body["device"] as? String ?? ""))
+      onEvent?(number, .opened(isWireless: usesBluetooth))
     case "sound":
       guard let rate = body["rate"] as? Double, let samples = Self.decode(body["samples"]) else { return }
       if samples.contains(where: { $0 != 0 }) { recording?.hasSound = true }

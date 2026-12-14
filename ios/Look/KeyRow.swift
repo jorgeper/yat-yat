@@ -4,8 +4,6 @@ import UIKit
 final class KeyRow: UIView {
   /// Something that makes sense only for a while.
   enum Offer: Equatable {
-    /// Brings a cancelled dictation back.
-    case undo
     /// Words that were said somewhere else.
     case insert(String)
   }
@@ -17,7 +15,6 @@ final class KeyRow: UIView {
   let globe = KeyRow.key("globe", "Next keyboard")
   let hide = KeyRow.key("keyboard.chevron.compact.down", "Hide keyboard")
   let dictate = DictateKey()
-  let undo = KeyRow.key("arrow.uturn.backward", "Undo")
   let accept = UIButton(configuration: .plain())
   let discard = KeyRow.key("xmark", "Discard")
   let delete = KeyRow.key("delete.left", "Delete")
@@ -66,7 +63,7 @@ final class KeyRow: UIView {
     accept.configuration?.titleLineBreakMode = .byTruncatingTail
     accept.configuration?.subtitleLineBreakMode = .byTruncatingTail
 
-    let row = UIStackView(arrangedSubviews: [globe, hide, dictate, undo, accept, discard, delete, cancel, newline])
+    let row = UIStackView(arrangedSubviews: [globe, hide, dictate, accept, discard, delete, cancel, newline])
     row.spacing = 8
     row.translatesAutoresizingMaskIntoConstraints = false
     addSubview(row)
@@ -79,9 +76,7 @@ final class KeyRow: UIView {
     for key in smallKeys where key !== accept { key.widthAnchor.constraint(equalToConstant: 52).isActive = true }
     // On touch-down: a dictation should not lose the time a finger needs to lift.
     dictate.addAction(UIAction { [weak self] _ in self?.onDictate() }, for: .touchDown)
-    for key in [undo, accept] {
-      key.addAction(UIAction { [weak self] _ in if let offer = self?.offer { self?.onAccept(offer) } }, for: .touchUpInside)
-    }
+    accept.addAction(UIAction { [weak self] _ in if let offer = self?.offer { self?.onAccept(offer) } }, for: .touchUpInside)
     showKeys()
     changed = nil
     paint()
@@ -96,7 +91,7 @@ final class KeyRow: UIView {
     for key in smallKeys { key.configuration?.background.cornerRadius = radius }
   }
 
-  private var smallKeys: [UIButton] { [globe, hide, undo, accept, discard, delete, cancel, newline] }
+  private var smallKeys: [UIButton] { [globe, hide, accept, discard, delete, cancel, newline] }
 
   private func paint() {
     dictate.theme = theme
@@ -120,7 +115,6 @@ final class KeyRow: UIView {
     let words: String? = if case .insert(let words) = offer { words } else { nil }
     accept.configuration?.subtitle = words
     accept.accessibilityLabel = "Insert. \(words ?? "")"
-    undo.isHidden = offer != .undo
     accept.isHidden = words == nil
     discard.isHidden = words == nil
     delete.isHidden = isRecording || words != nil  // the words need the place

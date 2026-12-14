@@ -50,6 +50,19 @@ struct TypingTests {
     }
   }
 
+  /// Without the first sign, all of the text would vanish and come back in every pause.
+  @Test(arguments: ["„Ja“, sagt sie", "¿Qué tal", "(Not yet) there"])
+  mutating func theSignAtTheStartComesAtOnce(text: String) {
+    _ = guess(text)
+    #expect(field.before == text)
+    for _ in 0..<4 {
+      let edit = typing.guess(text + "!", in: field.shown)
+      #expect(edit.deletions == 0)
+      apply(edit)
+    }
+    #expect(field.before == text + "!")
+  }
+
   /// Who pauses may send the words now, and nobody can add the question mark after that.
   @Test mutating func aPauseBringsTheSignAtTheEnd() {
     for shown in ["", "Are you there", "Are you there?", "Are you there?"] {
@@ -197,6 +210,37 @@ struct TypingTests {
     #expect(field.before == "ls minus")
     _ = finish("ls minus last.")
     #expect(field.before == "ls minus last.")
+  }
+
+  /// A field in a web page can be slow to show them.
+  @Test mutating func goesOnOnceTheFieldShowsTheWords() {
+    (field.before, field.report) = ("Dear John, ", "Dear John, ")
+    _ = guess("I am")
+    _ = guess("I am on my")
+    #expect(field.before == "Dear John, I am")
+    field.report = nil
+    _ = guess("I am on my way")
+    #expect(field.before == "Dear John, I am on my way")
+  }
+
+  /// What somebody else wrote there goes into the journal with it, and only its end is needed.
+  @Test mutating func remembersLittleOfAFieldThatIsSlow() throws {
+    (field.before, field.report) = (String(repeating: "A private letter. ", count: 100), String(repeating: "A private letter. ", count: 100))
+    _ = guess("I am")
+    _ = guess("I am on my")
+    _ = guess("I am on my way")
+    #expect(try JSONEncoder().encode(typing).count < 500)
+    field.report = nil
+    _ = finish("I am on my way.")
+    #expect(field.before.hasSuffix("letter. I am on my way."))
+  }
+
+  @Test mutating func joinsNoWordsWhereTheFieldNeverShowsThem() {
+    (field.before, field.report) = ("Dear John, ", "Dear John, ")
+    _ = guess("Hello")
+    _ = guess("Hello world")
+    _ = finish("Hello world and so on.")
+    #expect(field.before == "Dear John, Hello world and so on.")
   }
 
   @Test mutating func doesNotReplaceASelectionByAGuess() {

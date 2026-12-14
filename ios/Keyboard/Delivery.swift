@@ -76,7 +76,7 @@ final class Delivery {
     apply(edit)
   }
 
-  /// The operator does not want the words. They leave the field at once, and the whole text can still come back.
+  /// The operator does not want the words. They leave the field at once.
   func cancelled(_ number: Int) {
     guard var dictation = dictations[number] else { return }
     if dictation.place == here, let field { apply(dictation.typing.takeBack(from: field)) }
