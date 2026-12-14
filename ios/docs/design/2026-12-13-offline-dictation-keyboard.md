@@ -1,12 +1,14 @@
 # YatYat: an offline dictation keyboard for iPhone
 
+**Goes on in** [Yat Yat on the iPhone](2026-12-13-yat-yat-on-the-iphone.md), the design of the look that came after this one. Where the two differ, that one counts. Requirements and decisions that it replaces say so below.
+
 ## Summary
 
 **Problem.** The operator wants to dictate into any app on their iPhone (iOS 27.2) with NVIDIA's Parakeet speech model, fully offline. Apple refuses keyboards direct use of the microphone, so most dictation keyboards send people to their own app.
 
-**Recommendation.** The keyboard does everything itself. It records through a hidden web page, which works although Apple does not document it. Parakeet runs on the phone's chip for machine learning. Words go into the text field while the operator speaks, and the final text corrects them. The app is only for setup, speech model and themes.
+**Recommendation.** The keyboard does everything itself. It records through a hidden web page, which works although Apple does not document it. Parakeet runs on the phone's chip for machine learning. Words go into the text field while the operator speaks, and the final text corrects them. The app is for setup, speech model and look.
 
-**Status.** Built. In one afternoon on the operator's iPhone Duo, 22 minutes of speech became text, and iOS never ended the keyboard. Texts were complete 0.1 s after the last sound. In long dictations, one in sixteen cuts leaves a full stop too many. More models, a benchmark and TestFlight come later.
+**Status.** Built. On the operator's iPhone Duo, 22 minutes of speech became text in one afternoon. That evening, iOS ended it twice (F24, repaired). Texts were complete 0.1 s after the last sound. In long dictations, one in sixteen cuts leaves a full stop too many. More models, a benchmark and TestFlight come later.
 
 ## Problem
 
@@ -74,6 +76,10 @@ The repository holds an app and a keyboard for iOS 27.2, a Swift package that bo
 | F21 | On the iPhone Duo, iOS turns the tabs and buttons of an app into a column of icons beside the content. Unfolded and upright, they stay at the top and bottom, as on other iPhones. The app's code is the same for all | Documented, seen in the simulator | [Apple on the iPhone Duo](https://developer.apple.com/iphone-duo/prepare/) |
 | F22 | iOS does not tell an app whether its keyboard has Full Access. Only the keyboard can ask. Without Full Access, it cannot write into the shared folder | Documented | [Apple](https://developer.apple.com/documentation/uikit/configuring-open-access-for-a-custom-keyboard) |
 | F23 | An app can read which keyboards are switched on, from its user defaults (the small values that iOS keeps for an app), under the name `AppleKeyboards`. Apple does not document this | Reported, and true on the operator's iPhone (Q13) | [hex](https://github.com/anomalyco/hex/blob/main/ios/HEXMobile/KeyboardSetup.swift), [KeyVox](https://github.com/macmixing/keyvox) |
+| F24 | While a keyboard appears, iOS swaps all that it knows of the text field several times, on another thread. A keyboard that reads the field at that moment ends | Two crash reports from the operator's iPhone Duo | |
+| F25 | Between two apps with open keyboards, iOS shows the next keyboard view first and tells the old one 0.7 s later, or not at all. Inside one app, it always hides the old view first | Seen in the simulator of iOS 27.2 | |
+| F26 | `UIUpdateLink`, iOS's clock for pictures, only watches by itself. It stops when nothing on the screen changes | Documented, seen on the operator's iPhone Duo | [Apple](https://developer.apple.com/documentation/uikit/uiupdatelink) |
+| F27 | When another app starts, iOS often does not tell the keyboard view that it goes. Later it shows that view again and drops everything that it types. If the keyboard closes the view as soon as iOS reports that the app is out of sight, iOS makes a new one | Seen in the simulator of iOS 27.2, in 3 of 6 tries | |
 
 ### What the prototypes showed
 
@@ -121,10 +127,10 @@ The simulator cannot show the microphone permission, Full Access rules, the memo
 
 | # | Requirement |
 |---|---|
-| R1 | The keyboard is one low row of keys: a globe only where iOS draws none, hide, a wide Dictate key, delete and return. While it records, cancel takes the place of delete. There are no letter keys and no preview of the text, and the height never changes between states |
-| R2 | A tap records without leaving the host app, also when the app is not running. From touch to the first moving bars takes at most 1.2 s in 9 of 10 taps on the iPhone, once the keyboard has been open for 3 s |
+| R1 | The keyboard is one low row of keys: a globe only where iOS draws none, hide, a wide Dictate key, delete and return. While it records, cancel takes the place of delete. There are no letter keys and no preview of the text, and the height never changes between states **Replaced by R20 and R21** |
+| R2 | A tap records without leaving the host app, also when the app is not running. From touch to the first moving bars takes at most 1.2 s in 9 of 10 taps on the iPhone, once the keyboard has been open for 3 s **R35 is stricter** |
 | R3 | Parakeet runs on the phone. The keyboard opens no network connection at all. The app uses the network only to download the model. Nothing goes into a backup |
-| R4 | While the operator speaks, the words appear in the text field itself, about a second after they were said. The final text corrects what was understood wrong |
+| R4 | While the operator speaks, the words appear in the text field itself, about a second after they were said. The final text corrects what was understood wrong **Replaced by R22** |
 | R5 | After stopping, the final text stands in the field exactly once, with sensible spaces and capitals next to existing text |
 | R6 | Spoken words are never lost without a message. If the keyboard hides, the phone locks or the process ends, the sound is kept until its text exists. Back in the same place, the text completes itself. Anywhere else, the missing words are offered |
 | R7 | The app installs the model with visible progress, checks every file against its checksum (SHA-256), and resumes after an interruption. The Mac can also copy it over the cable |
@@ -135,10 +141,10 @@ The simulator cannot show the microphone permission, Full Access rules, the memo
 | R12 | English works, and German without a language switch |
 | R13 | A dictation can last 5 minutes, if the phone's Auto-Lock setting is 5 minutes or longer (F14) |
 | R14 | Not built: two settings, off at first. The keyboard starts to record when it appears, and goes back to Apple's keyboard after inserting. The second one not on an unfolded iPhone Duo (F19) |
-| R15 | A key hides the keyboard. If somebody still speaks, it first lets the text finish, for at most 2 s |
-| R16 | The app shows a welcome only while something has to be allowed, and gets the speech model there, too. After that, a small gear leads back to the setup, and the main view chooses model and theme. Details appear only where they are needed |
-| R17 | The operator chooses among themes for the keys. One of them is Matrix |
-| R18 | While the keyboard records, bars move with the voice. They need not show the exact loudness |
+| R15 | A key hides the keyboard. If somebody still speaks, it first lets the text finish, for at most 2 s **Gone with that key (ADR-049)** |
+| R16 | The app shows a welcome only while something has to be allowed, and gets the speech model there, too. After that, a small gear leads back to the setup, and the main view chooses model and theme. Details appear only where they are needed **Replaced by R25 and R28** |
+| R17 | The operator chooses among themes for the keys. One of them is Matrix **Replaced by R24** |
+| R18 | While the keyboard records, bars move with the voice. They need not show the exact loudness **Replaced by R24** |
 | R19 | It works on the iPhone Duo, 17 Pro, 18 Pro and 18 Pro Max with the newest iOS, today 27.2 |
 
 The operator decided R1, R4 and R15 to R19 on 2026-12-13.
@@ -223,11 +229,11 @@ The keyboard is one row of keys (`Look/KeyRow.swift`). The keys are 60 points hi
 | Key | When it is there | What it does |
 |---|---|---|
 | Globe | Only where iOS draws none, among the target iPhones on the Duo (F19) | Goes to the next keyboard. Holding it shows the list. If somebody still speaks, the text is finished first, as with the hide key |
-| Hide | Always | Hides the keyboard. If somebody still speaks, the text is finished first (R15, ADR-017) |
+| Hide | Always | Hides the keyboard. If somebody still speaks, the text is finished first (R15, ADR-017). **Gone since ADR-049:** the emoji key is there now |
 | Dictate | Always, over the width that the others leave. Beside words on offer it is small | Starts and ends a dictation, and says what there is to know |
 | Delete | While nothing records and no words are offered | Deletes a character. Held down, it goes on, and takes whole words after 20 characters |
 | Cancel | While it records, in the place of delete | Ends the recording and takes the typed words back |
-| Undo | Beside delete after a cancel, until the next dictation begins or the operator leaves the keyboard | Makes a text of the cancelled dictation after all |
+| Undo | Beside delete after a cancel, until the next dictation begins or the operator leaves the keyboard | Makes a text of the cancelled dictation after all. **Gone since ADR-051** |
 | Insert, discard | While words wait that stand in no field (see "Journal"), in the place of delete and return | Types these words here, or drops them |
 | Return | While no words are offered | Types a line break. Many apps send, search or go on instead, and the key shows the sign for that |
 
@@ -243,7 +249,7 @@ The keyboard is one row of keys (`Look/KeyRow.swift`). The keys are 60 points hi
 
 - **Bars.** They follow the loudness without jumps: up quickly, down slowly, and highest in the middle (`Look/SoundBars.swift`).
 - **Quick fingers.** For 0.35 s after a recording has begun or ended, no key takes a touch. When other keys appear, only the Dictate key does. Otherwise the second tap of a quick finger would end what the first one has begun, or hit a key that has only just appeared.
-- **Themes.** A theme sets the colors of the keys, the kind of letters and what moves with the voice: bars, segments or signs (`Look/Theme.swift`). There are six: Standard, Matrix, Paper, Midnight, Blossom and Amber. Matrix shows green signs that keep changing. Words and symbols have a contrast of at least 4.5 to 1 on their keys, in light and dark mode, and what moves has at least 3 to 1. Only white on Apple's blue in the Standard theme is below 4.5, as on Apple's own buttons. A theme changes only the keys, because the panel belongs to iOS (F20).
+- **Themes.** **Gone since ADR-042.** A theme sets the colors of the keys, the kind of letters and what moves with the voice: bars, segments or signs (`Look/Theme.swift`). There are six: Standard, Matrix, Paper, Midnight, Blossom and Amber. Matrix shows green signs that keep changing. Words and symbols have a contrast of at least 4.5 to 1 on their keys, in light and dark mode, and what moves has at least 3 to 1. Only white on Apple's blue in the Standard theme is below 4.5, as on Apple's own buttons. A theme changes only the keys, because the panel belongs to iOS (F20).
 - **Apple's own microphone key** below the keyboard goes away when the keyboard sets `hasDictationKey` after it has appeared. Another project confirmed this on an iPhone ([LocalFlow #34](https://github.com/ajbarryiii/LocalFlow/pull/34)).
 
 ### Web microphone
@@ -256,7 +262,7 @@ The keyboard is one row of keys (`Look/KeyRow.swift`). The keys are 60 points hi
 - **Interruptions.** A call, Siri, an alarm or a headset that is switched off can stop the sound. After 1 s without sound the key says "Interrupted" and the page tries to resume. After 6 s, or when WebKit ends the microphone for good, the dictation ends with the sound so far.
 - **Nobody speaks.** After 60 s without a voice the dictation ends, because then somebody has forgotten the microphone. Anything louder than 0.02 counts as a voice. The softest of 78 dictations on the operator's iPhone reached 0.24.
 - **Sign of life.** The keyboard sends one every second. After 3 s without it the page closes the microphone by itself.
-- **Leaving.** The keyboard stops the recording 0.5 s after its last view has gone. It notices that by `viewWillDisappear` or by the end of the view's scene, whichever comes first, because no single report comes in every case.
+- **Leaving.** The keyboard stops the recording 0.5 s after its newest view has gone, or at once when another app shows its keyboard (F25). It notices that by `viewWillDisappear` or by the end of the view's scene, whichever comes first, because no single report comes in every case.
 - **Other sound.** Music pauses while the keyboard records (F13), and nothing in the keyboard brings it back yet. One order worked once for others: the keyboard opens its own sound session before the recording, and tells other apps after it that they may go on. W5 tries it.
 
 **How the keyboard learns which case holds.** It never tries to record directly (F1). At every tap it asks in this order, and the first "no" decides:
@@ -314,7 +320,7 @@ Every dictation has its own files in the shared folder, named by its ID (`Core/S
 | File | Written by | Meaning |
 |---|---|---|
 | `<id>.pcm` | The keyboard that records | The sound, 32 KB per second. Appended while the operator speaks |
-| `<id>.cancelled` | The keyboard that records | The same sound under another name, after a cancel. Nobody reads it. Undo gives it the old name back. If iOS ends the keyboard before it has deleted this, the next cleaning up does, after an hour |
+| `<id>.cancelled` | The keyboard that records | The same sound under another name, after a cancel. Nobody reads it. Undo gives it the old name back. If iOS ends the keyboard before it has deleted this, the next cleaning up does, after an hour. **Gone since ADR-051:** a cancel deletes the sound at once |
 | `<id>.typing` | The keyboard that types | What it has typed into the field so far, and up to 40 characters that stand before it. With it, another keyboard can complete the text. Gone with the text |
 | `<id>.draft` | The keyboard that reads the sound | A text that is still being written. It has an ID of its own and becomes the next file in one step |
 | `<id>.json` | The keyboard that reads the sound | The final text, as a new file that must not exist yet |
@@ -323,7 +329,7 @@ Every dictation has its own files in the shared folder, named by its ID (`Core/S
 
 - **The first text wins.** A frozen process can wake up after another one has read its sound. Creating the text file then fails, and the late text is dropped. File locks would be simpler, but iOS ends the process for them (F17).
 - **Left-over sound** is a sound file without a text that nobody has written to for 10 s. While a process waits for the model or reads, it renews the file's date every second. The next keyboard reads left-over sound. A sound file beside a text is deleted unread.
-- **The text completes itself** when the keyboard is back where the typed words still stand right before the cursor. This needs no tap, and it also works when iOS has ended the first keyboard or dropped the last typed words. It never happens while somebody speaks. If little text stood before the words, nothing else may stand there now, because another message can end with the same word.
+- **The text completes itself** when the keyboard is back where the typed words still stand right before the cursor. This needs no tap, and it also works when iOS has ended the first keyboard or dropped the last typed words. It never happens while somebody speaks or while iOS swaps the field (F24). If little text stood before the words, nothing else may stand there now, because another message can end with the same word.
 - **Anywhere else, the words are offered.** Only the operator knows whether they belong there. The keyboard shows Insert and discard, with the words that stand in no field yet. Nothing goes in without a tap, and a tap need not wait for a claim.
 - **Before inserting by itself,** the keyboard checks that it was never hidden since the dictation began, and that this is the field where the newest words went. iOS numbers the fields with a `documentIdentifier`, and a number that is missing both times counts as the same. Then the keyboard creates the claim. This fails if the claim exists, so two processes cannot insert the same text.
 - **After inserting,** it waits 100 ms. If it is still on screen then, the text has arrived, and it marks the dictation as done. A claim without this mark may not have arrived (F12), so its text is offered again.
@@ -513,23 +519,23 @@ All decisions are by the agent unless stated otherwise. All are from 2026-12-13.
 
 **ADR-011: The remote control (option B) comes last.** It is a second product, built only if iOS closes the web route.
 
-**ADR-012: No "Undo" after inserting.** Only a cancelled dictation can be brought back. The keyboard sees only part of the text (F18), so taking back a finished text could delete too much. The delete key and the host app's own undo remain.
+**ADR-012: No "Undo" after inserting.** Only a cancelled dictation can be brought back. The keyboard sees only part of the text (F18), so taking back a finished text could delete too much. The delete key and the host app's own undo remain. Since ADR-051, a cancelled dictation cannot be brought back either.
 
 **ADR-013: Ask iOS to keep the screen on, but do not count on it.** The web page can ask for that. iOS refused it in 6 of 86 recordings, when the page asked after opening the microphone. Now it asks before. Nobody has checked yet whether the screen then stays on, so R13 still names the Auto-Lock setting.
 
 **ADR-014: Echo cancellation is on.** Without it, the operator's iPhone Duo delivers silence. Alternative: raw sound on the other target iPhones, where recording might start about 0.3 s earlier. None of them has been tried.
 
-**ADR-015: Live text goes straight into the text field.** Decided by the operator. Replaces ADR-007. There is no preview in the keyboard and no "Insert again". Cost: the keyboard has to correct text in a field that it sees only in part, with the rules under "Text".
+**ADR-015: Live text goes straight into the text field.** Decided by the operator. Replaces ADR-007. There is no preview in the keyboard and no "Insert again". Cost: the keyboard has to correct text in a field that it sees only in part, with the rules under "Text". Changed by ADR-031: the preview is back, as a choice.
 
-**ADR-016: One low row of keys.** Decided by the operator, with the keys of R1 and an undo key after a cancel. The agent added Insert and discard for one case, words that wait and stand in no field.
+**ADR-016: One low row of keys.** Decided by the operator, with the keys of R1 and an undo key after a cancel. The agent added Insert and discard for one case, words that wait and stand in no field. Replaced by ADR-030 and ADR-049.
 
-**ADR-017: A key that hides the keyboard.** Decided by the operator (R15). The agent made one exception: while the model is still loading, the key hides the keyboard at once, because loading can take a minute, and the text waits in the journal. The keyboard's own globe key follows the same rules, because it used to cut off the last words.
+**ADR-017: A key that hides the keyboard.** Decided by the operator (R15). The agent made one exception: while the model is still loading, the key hides the keyboard at once, because loading can take a minute, and the text waits in the journal. The keyboard's own globe key follows the same rules, because it used to cut off the last words. Replaced by ADR-049. The globe needs no rule any more, because it is not there while somebody speaks (ADR-030).
 
-**ADR-018: Bars that move with the voice.** Decided by the operator (R18). They are made to look calm, not exact.
+**ADR-018: Bars that move with the voice.** Decided by the operator (R18). They are made to look calm, not exact. Replaced by ADR-028.
 
-**ADR-019: A small app.** Decided by the operator (R16). It follows Apple's style and has nothing unnecessary. Therefore the agent left out a record button and a page with diagnostics. The agent put the download of the model into the welcome, because without a model the keyboard begins with an error.
+**ADR-019: A small app.** Decided by the operator (R16). It follows Apple's style and has nothing unnecessary. Therefore the agent left out a record button and a page with diagnostics. The agent put the download of the model into the welcome, because without a model the keyboard begins with an error. Replaced by ADR-028.
 
-**ADR-020: Themes, among them Matrix.** Decided by the operator. The agent chose the other five.
+**ADR-020: Themes, among them Matrix.** Decided by the operator. The agent chose the other five. Replaced by ADR-042.
 
 **ADR-021: Parakeet Ultra as default, Cohere Nano later.** Decided by the operator. Replaces ADR-005. Ultra makes fewer word errors than v3, and Nano even fewer (see "What the prototypes showed"). But Nano is another kind of model and needs code of its own, so it becomes an option later (W7).
 
@@ -539,7 +545,7 @@ All decisions are by the agent unless stated otherwise. All are from 2026-12-13.
 
 **ADR-024: Type only what two guesses agree on.** Otherwise something in the field would change 60 times a minute instead of 8. Cost: a word appears 0.4 s later. After three equal guesses the last word gets its sign, because 7 of 91 dictations on the operator's iPhone were sent while the microphone was open.
 
-**ADR-025: How the app learns that the setup is complete.** It looks for the keyboard's event file (F22) and reads `AppleKeyboards` (F23). Both work on the operator's iPhone (Q13). Alternative: ask the operator to confirm each step, which costs a tap and can be wrong.
+**ADR-025: How the app learns that the setup is complete.** It looks for the keyboard's event file (F22) and reads `AppleKeyboards` (F23). Both work on the operator's iPhone (Q13). Alternative: ask the operator to confirm each step, which costs a tap and can be wrong. Replaced by ADR-038.
 
 **ADR-026: Drop words that begin after the sound.** The model sometimes makes them up for the silence that the code adds (see "What the prototypes showed"). Cost: 14 of 124 such words were real and are lost, too. None of 574 whole recordings had one.
 
