@@ -244,7 +244,7 @@ While the second page or the emoji are open, the keyboard offers no text. "Inser
 | Does the app have the permission for the microphone? | The same |
 | Has iOS prepared the model? | One-time setup, please wait a minute. Near the end: One-time setup, almost done. A thin bar below it shows how far it is |
 
-On the Duo, the globe stays, because without it nobody could get to another keyboard. The keyboard asks again twice a second, so the line goes by itself, and the keys fade in. Only the question about Full Access is asked once, when the keyboard appears. iOS ends the keyboard when somebody changes that switch, so the answer cannot get old (F29).
+On the Duo, the globe stays, because without it nobody could get to another keyboard. The keyboard asks again twice a second, so the line goes by itself, and the keys fade in. Only the question about Full Access is asked once, when the keyboard appears. iOS ends the keyboard when somebody changes that switch, so the answer cannot get old (F29). For the microphone, iOS may go on giving a running keyboard the answer from its start. So the keyboard takes the app's answer from the settings when the app wrote it after the keyboard started, and iOS's answer otherwise. The app writes it, with the time, at each of its starts and whenever it changes.
 
 **The bar** is a guess, because iOS does not say how far it is. It follows the time that the last preparation took, 55 s before the first one, and gets slower near the end. A model that is prepared already loads in less than a second, and the keys are there meanwhile. If that takes longer than 3 s, iOS is probably preparing it again, and the line takes their place.
 
@@ -414,11 +414,12 @@ Yat Yat cleans only the final text, and its live words are raw. Here the live wo
 
 ### Settings
 
-All of them stay in the one file that the app writes. Each value is read on its own (R30). In the file, they have the names of Yat Yat's settings where it has the same one, so that a merged app can read both. The first four are ours. Yat Yat keeps its model under `active_model`, with other IDs, and its sizes are `compact`, `regular` and `large`. So the merge has to translate these two.
+All of them stay in the one file that the app writes. Each value is read on its own (R30). In the file, they have the names of Yat Yat's settings where it has the same one, so that a merged app can read both. The first five are ours. Yat Yat keeps its model under `active_model`, with other IDs, and its sizes are `compact`, `regular` and `large`. So the merge has to translate these two.
 
 | Name in the file | Values | At first |
 |---|---|---|
 | `mayUseMicrophone`, `model` | yes or no, a model | no, `v3` |
+| `microphoneAnsweredAt` | when the app wrote `mayUseMicrophone`, in seconds since 2001 | none |
 | `keepsMicrophoneReady` | yes, no ("Instant start") | yes |
 | `layout` | `all`, `pages`, `noEmoji` (All keys, Two pages, No emoji) | `all` |
 | `live_transcription` | yes, no ("Live preview") | no |
@@ -528,7 +529,8 @@ The effects, the clean-up and the icons come from Yat Yat. Its license asks for 
 | iOS ends the keyboard twice in a row while somebody speaks | The same. The spoken words wait in the journal until that tap, but the key does not say that |
 | A download stops | The setup and the page Models say why, and a tap goes on from there. If iOS has ended the app, the setup goes on by itself at the next start |
 | Full Access is switched off later | iOS ends the keyboard, and the next one shows its line (R36). The app cannot see it |
-| The permission for the microphone is taken away later | The app sees that when it is open the next time. From then on, its banner and the line in the keyboard say so. Before that, a tap on the wide key ends with the note |
+| The permission for the microphone is taken away later | A keyboard that starts after that asks iOS and shows its line (R36). The app sees it when it is open the next time, and from then on its banner and every keyboard say so. Before that, a keyboard that was open already may keep its keys. A tap on the wide key then asks iOS for the microphone, and the keyboard shows the note if iOS refuses; a simulated iPhone did not refuse after XCTest reset the permission |
+| The permission for the microphone is given back in the Settings app | A keyboard that starts after that has its keys. One that was open already may keep its line until Yat Yat is opened again, as the line says |
 | Less than 3 GB are free | The preparation does not begin by itself, and the app says why. A tap on the wide key tries it anyway |
 | The settings cannot be read yet | The keyboard keeps its last values, or shows the standard ones, and tries again after 0.25 s |
 | An unknown effect, size or layout, for example after going back to an older version | The standard one |
@@ -572,7 +574,7 @@ After each pull request, the app works, and everything that was there before is 
 | R32 | Processor time and memory for one minute of recording | Once on the operator's iPhone, with Apple's Instruments |
 | R34 | The effect draws although nothing else on the screen changes. The keyboard's height stays the same without a preview. Each dictation notes its late pictures | Unit tests, films of the simulator, events of the iPhone |
 | R35 | The microphone is open before the tap, closes after its time, when the keyboard goes, also while it is opening, and without a sign of life. It stays closed when the switch is off. Sound from before the tap is never sent. After an update, the app gets the model ready without a tap | `WebMicrophoneTests` with the real web page, UI tests, events of the iPhone. Music, calls and headphones by hand |
-| R36 | No keys without the model, without the permission for the microphone, without Full Access, and while iOS prepares the model. Then all of them. During one try, the bar never goes back and is never full too early | `ModelWaitTests`, `KeyRowTests`, `StatusTests`. UI tests that take the model or the permission away and bring it back, and one without Full Access |
+| R36 | No keys without the model, without the permission for the microphone, without Full Access, and while iOS prepares the model. Then all of them. During one try, the bar never goes back and is never full too early | `ModelWaitTests`, `KeyRowTests`, `StatusTests`, and `SettingsTests` and `SetupTests` for the newer answer about the microphone and its time. UI tests that take the model or the permission away and bring it back, also while a keyboard is open, and one without Full Access |
 | R37 | The picker opens and closes with its key, types an emoji, and goes when somebody speaks or turns the page | Tests of the views, UI test |
 | R38 | A released keyboard view leaves nothing behind. Of 60 openings in a row, the last ten need less than 2 MB more than those in the middle. Once and by hand: 41 MB after 50 openings and 40 MB after 300, 33 MB at the start and 34 MB after ten pauses of 3.5 minutes | Unit tests, UI test on the Duo, events of the iPhone |
 | R39, R42 | Each layout has its keys, and they fill the row. With all keys, Dictate is in the middle. Return has one place in all layouts, and delete covers its usual one. A tap on > shows the second page, a tap on < or a swipe leads back, and the settings key opens the preferences of the app | `KeyRowTests`, UI test on 18 Pro |

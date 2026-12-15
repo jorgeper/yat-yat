@@ -23,6 +23,7 @@ final class Setup {
   /// What has to stay when iOS ends the app, as it may while the operator is in the Settings app.
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private var wasListed: Bool? = true
+  @ObservationIgnored private var hasAnswered = false
 
   init(folder: SharedFolder, settings: Settings, models: ModelStore, events: Events, defaults: UserDefaults = .standard) {
     (self.folder, self.settings, self.models, self.events, self.defaults) = (folder, settings, models, events, defaults)
@@ -38,7 +39,12 @@ final class Setup {
   /// All of this can change in the Settings app or in the keyboard, and nobody tells us.
   func refresh() {
     let permission = AVAudioApplication.shared.recordPermission, mayUseMicrophone = permission == .granted
-    if settings.mayUseMicrophone != mayUseMicrophone { settings.mayUseMicrophone = mayUseMicrophone }
+    // A keyboard believes this answer only when the app wrote it after the keyboard started. So the first look of each
+    // run dates it too: then opening Yat Yat also helps a keyboard that iOS let run through a new answer in Settings.
+    if settings.mayUseMicrophone != mayUseMicrophone || !hasAnswered {
+      settings.change { ($0.mayUseMicrophone, $0.microphoneAnsweredAt) = (mayUseMicrophone, .now) }
+      hasAnswered = true
+    }
     if wasRefused != (permission == .denied) { wasRefused = permission == .denied }
 
     // Not documented: iOS keeps the keyboards of the Settings app where every app can read them.

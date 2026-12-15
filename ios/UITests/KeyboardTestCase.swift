@@ -8,14 +8,15 @@ class KeyboardTestCase: XCTestCase {
   let app = XCUIApplication()
   let messages = XCUIApplication(bundleIdentifier: "com.apple.MobileSMS")
 
-  /// A dictation that another test has left behind would be offered in this one. Every test begins with the standard settings.
+  /// A dictation that another test has left behind would be offered in this one. Every test begins with the standard
+  /// settings, and with what the app knows about the microphone.
   override func setUp() async throws {
     continueAfterFailure = false
     for name in ["journal", "endings"] {
       let files = try? FileManager.default.contentsOfDirectory(at: folder(name), includingPropertiesForKeys: nil)
       for file in files ?? [] { try? FileManager.default.removeItem(at: file) }
     }
-    try choose { $0 = $0.filter { ["mayUseMicrophone", "model"].contains($0.key) } }
+    try choose { $0 = $0.filter { ["mayUseMicrophone", "microphoneAnsweredAt", "model"].contains($0.key) } }
   }
 
   /// Changes the settings as the app does. The keyboard reads them again before each dictation.
@@ -25,6 +26,11 @@ class KeyboardTestCase: XCTestCase {
     change(&values)
     try FileManager.default.createDirectory(at: settings, withIntermediateDirectories: true)
     try JSONSerialization.data(withJSONObject: values).write(to: file, options: .atomic)
+  }
+
+  func settings() throws -> [String: Any] {
+    let data = try Data(contentsOf: folder("settings").appending(path: "settings.json"))
+    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
   }
 
   /// On the iPhone Duo, iOS draws no globe below the keyboard, so the keyboard has its own.

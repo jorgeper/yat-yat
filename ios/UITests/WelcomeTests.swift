@@ -105,8 +105,40 @@ final class WelcomeTests: KeyboardTestCase {
     try checkThereAreNoKeys(in: messages)
 
     app.activate()
+    let allow = app.buttons["Allow microphone"]
+    for _ in 0..<3 where !allow.exists {  // while iOS brings the app back from Messages, a tap can get lost
+      banner.tap()
+      _ = allow.waitForExistence(timeout: 2)
+    }
+    allowMicrophone()
+    showKeyboard(in: messages, field: openMessageField())
+  }
+
+  /// When somebody takes the microphone away in the Settings app, iOS ends the keyboard, and the app may not run again
+  /// for days. What it wrote down before is old then.
+  func testThereAreNoKeysWhenTheMicrophoneIsTakenAwayLater() throws {
+    app.launchArguments = ["-setupComplete", "YES"]
+    app.launch()  // it writes down what iOS allows
+    let isAllowed = wait(upTo: 5) { (try? self.settings()["mayUseMicrophone"] as? Bool) == true }
+    XCTAssertTrue(isAllowed, "the app may not use the microphone before the test")
+    app.terminate()
+    app.resetAuthorizationStatus(for: .microphone)
+    try endProcess(currentProcess())
+    showKeyboard(in: messages, field: openMessageField(), isReady: false)
+    XCTAssertEqual(setupLine(in: messages).label, "One-time setup, open Yat Yat to finish it")
+    try checkThereAreNoKeys(in: messages)
+
+    app.launch()
+    XCTAssertTrue(banner.appears(within: 10), "nothing says that the microphone is off")
+    let offAt = try XCTUnwrap(settings()["microphoneAnsweredAt"] as? Double, "the app has not dated its answer")
     banner.tap()
     allowMicrophone()
+    let isDated = wait(upTo: 5) {
+      let values = try? self.settings()
+      return values?["mayUseMicrophone"] as? Bool == true && (values?["microphoneAnsweredAt"] as? Double ?? 0) > offAt
+    }
+    XCTAssertTrue(isDated, "the app has not dated the \"Allow\"")
+    // A keyboard from before the "Allow" may still run, and believes the app.
     showKeyboard(in: messages, field: openMessageField())
   }
 

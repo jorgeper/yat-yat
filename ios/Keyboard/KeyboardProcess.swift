@@ -23,6 +23,8 @@ final class KeyboardProcess {
   private let views = ViewsOnScreen()
   private var loudness = Loudness()
   private lazy var calls = CXCallObserver()
+  /// iOS's answers to this process are from then, see `mayUseMicrophone`.
+  private let startedAt = Date.now
   /// When the newest view appeared. Nil before the first one.
   private var appearedAt: ContinuousClock.Instant?
   private var lookingAround: Task<Void, Never>?
@@ -292,8 +294,10 @@ final class KeyboardProcess {
     return mayUseMicrophone ? nil : .notAllowed
   }
 
-  /// A running keyboard keeps its old answer, so the one that the app wrote down counts as well.
-  private var mayUseMicrophone: Bool { choices.mayUseMicrophone || AVAudioApplication.shared.recordPermission == .granted }
+  /// The newer of two answers: the one that iOS gave this process, and the one that the app wrote down.
+  private var mayUseMicrophone: Bool {
+    choices.mayUseMicrophone(granted: AVAudioApplication.shared.recordPermission == .granted, since: startedAt)
+  }
 
   /// One line that says which phone this is and how much memory iOS gives this process.
   private func logStart() {

@@ -100,6 +100,18 @@ struct SetupTests {
     #expect(setup.screen == .list)
   }
 
+  /// A keyboard believes the app's answer about the microphone only when the app wrote it after the keyboard started.
+  /// So each start of the app dates the answer again, also when it is the same, and a look in between does not.
+  @Test func eachStartDatesTheAnswerAboutTheMicrophone() throws {
+    let settings = Settings(folder), setup = start()
+    let first = try #require(settings.microphoneAnsweredAt, "the first start dates nothing")
+    setup.refresh()
+    #expect(settings.microphoneAnsweredAt == first, "a look that finds the same answer writes")
+    _ = start()
+    let second = try #require(settings.microphoneAnsweredAt)
+    #expect(second > first, "the next start does not date the same answer again")
+  }
+
   // MARK: Helpers
 
   /// As when iOS starts the app.

@@ -219,9 +219,4 @@ final class AppTests: KeyboardTestCase {
       try JSONSerialization.data(withJSONObject: entry).write(to: history.appending(path: "\(id).json"))
     }
   }
-
-  private func settings() throws -> [String: Any] {
-    let data = try Data(contentsOf: folder("settings").appending(path: "settings.json"))
-    return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-  }
 }
