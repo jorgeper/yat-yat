@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-every=10 limit=2.5  # ultra has 2.35 % there, and 2.10 % in all recordings
+every=10 limit=2.5  # v3 has 2.26 % there, and 2.11 % in all recordings
 if [ "${1:-}" = --all ]; then every=1 limit=2.3; shift; fi
-model=Models/${1:-ultra}
+model=Models/${1:-v3}
 for needed in "$model" Recordings/clips.tsv Recordings/long.tsv Recordings/german.tsv; do
   if [ ! -e "$needed" ]; then echo "error: $needed is missing. script/fetch gets it." >&2; exit 1; fi
 done

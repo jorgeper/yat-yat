@@ -46,7 +46,6 @@ struct DictationCenterTests {
     microphone.send(sound)
     #expect(center.phase == .listening)
     #expect(heard == 20)
-    #expect(center.level > 0)
     #expect(center.listeningSince != nil)
 
     center.tap()
@@ -55,7 +54,6 @@ struct DictationCenterTests {
     microphone.send(sound)
     microphone.send(.closed(reason: "stopped"))
     #expect(center.phase == .ready)
-    #expect(center.level == 0)
     #expect(center.listeningSince == nil)
     let events = try logged()
     #expect(events.map(\.event) == ["mic.start", "mic.opened", "mic.first_sound", "mic.stop", "mic.closed"])
@@ -102,11 +100,10 @@ struct DictationCenterTests {
   @Test func nothingRevivesARecordingThatHasEnded() throws {
     let center = makeCenter()
     center.tap()
-    microphone.send(.failed(.noFullAccess))
+    microphone.send(.failed(.notAllowed))
     microphone.send(sound)
     microphone.send(.closed(reason: "late"))
-    #expect(center.phase == .refused(.noFullAccess))
-    #expect(center.level == 0)
+    #expect(center.phase == .refused(.notAllowed))
     #expect(center.listeningSince == nil)
     #expect(try logged().map(\.event) == ["mic.start", "mic.failed"])
   }
@@ -114,8 +111,8 @@ struct DictationCenterTests {
   @Test func aRefusalIsShownAndTheNextTapTriesAgain() {
     let center = makeCenter()
     center.tap()
-    microphone.send(.failed(.noFullAccess))
-    #expect(center.phase == .refused(.noFullAccess))
+    microphone.send(.failed(.notAllowed))
+    #expect(center.phase == .refused(.notAllowed))
     center.tap()
     #expect(center.phase == .starting)
   }
@@ -214,14 +211,8 @@ struct DictationCenterTests {
     center.tap()
     microphone.send(sound)
     try await until { center.phase == .interrupted }
-    #expect(center.level == 0)
     microphone.send(sound)
     #expect(center.phase == .listening)
-  }
-
-  @Test(arguments: [(0, 0), (0.001, 0), (0.01, 0.4), (0.3162, 1), (1, 1)] as [(Float, Double)])
-  func loudnessFollowsTheEar(amplitude: Float, expected: Double) {
-    #expect(abs(DictationCenter.loudness([amplitude, -amplitude]) - expected) < 0.01)
   }
 
   @Test func missingSoundEndsTheRecording() async throws {

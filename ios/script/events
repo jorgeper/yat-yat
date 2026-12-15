@@ -51,13 +51,28 @@ def read(folder, process):
 
 
 def can_it_hear(events):
-    first = [e["ms"] for e in events if e["event"] == "mic.first_sound"][-10:]
+    """A microphone that is open before the tap hears at once. To open one, iOS needs up to a second."""
+    first, was_ready, useless = {True: [], False: []}, False, []
+    for e in events:
+        if e["event"] == "mic.start":
+            was_ready = False
+        elif e["event"] == "web.opened":
+            was_ready = e.get("was_prepared", False)
+            useless += [e["trouble"]] if "trouble" in e else []
+        elif e["event"] == "mic.first_sound":
+            first[was_ready].append(e)
     failed = [e["reason"] for e in events if e["event"] == "mic.failed"]
-    answer = f"first sound after {', '.join(f'{ms:.0f}' for ms in first) or 'never any'} ms"
-    if first:
-        answer += f". {sum(ms <= 1200 for ms in first)} of the last {len(first)} within 1,200 ms"
     tries = sum(e["event"] == "mic.retry" for e in events)
-    return answer + f". Second tries: {tries}. Failed: {', '.join(failed) or 'none'}"
+    early = sum(e["event"] == "web.prepared" for e in events)
+    return (f"first sound with an open microphone after {numbers(first[True][-10:], 'ms')} ms, wanted under 100. "
+            f"With one opened at the tap after {numbers(first[False][-10:], 'ms')} ms, wanted under 1,200. "
+            f"Opened before a tap: {early} times, used: {len(first[True])}, useless: {', '.join(useless) or 'never'}. "
+            f"Second tries: {tries}. Failed: {', '.join(failed) or 'none'}")
+
+
+def does_sound_get_lost(events):
+    closed = [e for e in events if e["event"] == "web.closed" and "missing" in e][-6:]
+    return f"missing {numbers(closed, 'missing')} ms, empty blocks {numbers(closed, 'empty')} of {numbers(closed, 'blocks')}"
 
 
 def is_there_enough_memory(events):
@@ -104,14 +119,40 @@ def is_it_stable(events):
     endings = events[start].get("endings", 0)
     texts = [e for e in events[start:] if e["event"] == "text.ready"]
     failed = sum(e["event"] == "text.failed" for e in events[start:])
-    answer = f"{len(texts)} dictations since the keyboard started the last time"
-    if texts:
-        answer += f", its memory went from {texts[0]['used_mb']:.0f} to {texts[-1]['used_mb']:.0f} MB"
-    return answer + f". Without a text because of an error: {failed}. Before that start, iOS had ended it {endings:.0f} times in a row"
+    return (f"{len(texts)} dictations since the keyboard started the last time. Without a text because of an error: {failed}. "
+            f"Before that start, iOS had ended it {endings:.0f} times in a row")
+
+
+def does_its_memory_grow(events):
+    """Compares moments in which nothing happens: the keyboard has just gone."""
+    start = max((i for i, e in enumerate(events) if e["event"] == "process.start"), default=0)
+    gone = [e for e in events[start:] if e["event"] == "keyboard.hidden" and "used_mb" in e]
+    if len(gone) < 2:
+        return "used too little"
+    every = max(1, len(gone) // 8)
+    views = max((e.get("controllers", 0) for e in events[start:]), default=0)
+    warnings = sum(e["event"] == "memory.warning" for e in events[start:])
+    return (f"after {len(gone)} openings, {' '.join(format(e['used_mb'], '.1f') for e in gone[::every])} MB. "
+            f"Most views at once: {views:.0f}. Warnings from iOS: {warnings}")
 
 
 def is_the_silence_level_right(texts):
     return "; ".join(f"{e['loudest_level']:.4f} with {e['words']:.0f} words" for e in texts) or "no text yet"
+
+
+def does_the_effect_run_smoothly(effects):
+    looks = {f"{e['effect']}, {e['size']}, {'with' if e['preview'] else 'without'} a preview" for e in effects}
+    late = sum(e["late"] for e in effects) / max(1, sum(e["pictures"] for e in effects))
+    heat = ["none", "a little", "much", "too much"][int(max((e.get("heat", 0) for e in effects), default=0))]
+    return (f"longest time between two pictures {numbers(effects, 'longest_gap_ms')} ms, late {late:.1%}. {'; '.join(sorted(looks))}. "
+            f"Heat: {heat}. Saving power: {'yes' if any(e.get('low_power') for e in effects) else 'no'}")
+
+
+def can_it_read_the_field(events):
+    """Who reads the text field while iOS swaps it ends the keyboard. So the keyboard waits until the swap is over."""
+    ends = [e for e in events if "field_swaps" in e][-10:]
+    longest = max((e["longest_swap_ms"] for e in ends), default=0)
+    return f"swaps during the last dictations: {numbers(ends, 'field_swaps')}. The longest took {longest:.0f} ms, wanted under 1,000"
 
 
 folder = sys.argv[2] if sys.argv[1:2] == ["--folder"] else fetch()
@@ -121,10 +162,15 @@ if not keyboard:
 start = next((e for e in reversed(keyboard) if e["event"] == "process.start"), {})
 print(f"{start.get('device')}, {start.get('system')}, build {start.get('build')}, {len(keyboard)} events in {folder}")
 print("Q2 Does the keyboard hear?", can_it_hear(keyboard))
+print("Does sound get lost?", does_sound_get_lost(keyboard))
 print("Q3 Is there enough memory?", is_there_enough_memory(keyboard))
 latest = [e for e in keyboard if e["event"] == "text.ready"][-6:]
 print("Q4 Does the model stay outside the keyboard's memory?", does_the_model_stay_outside(keyboard))
 print("Q5 Is the prepared copy used?", is_the_prepared_copy_used(keyboard))
 print("Q6 Is it quick?", is_it_quick(latest))
 print("Q7 Is it stable?", is_it_stable(keyboard))
+print("Does its memory grow?", does_its_memory_grow(keyboard))
+print("Can it read the text field?", can_it_read_the_field(keyboard))
+print("How many words does the clean-up take out?", numbers([e for e in latest if "cleaned" in e], "cleaned"))
+print("Does the effect run smoothly?", does_the_effect_run_smoothly([e for e in keyboard if e["event"] == "effect.ended"][-6:]))
 print("Q9 Is the silence level right? It is 0.0013. The last ones had", is_the_silence_level_right(latest))

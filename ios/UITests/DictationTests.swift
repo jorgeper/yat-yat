@@ -6,7 +6,6 @@ import XCTest
 /// `SPEECH` holds the words of the recording, in capital letters and without punctuation.
 final class DictationTests: KeyboardTestCase {
   private let spoken = ProcessInfo.processInfo.environment["SPEECH"] ?? ""
-  private let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
 
   /// They wait for the moment to end the keyboard, see `endSoon`.
   private var watchers: [Thread] = []
@@ -16,34 +15,72 @@ final class DictationTests: KeyboardTestCase {
     try await super.tearDown()
   }
 
-  /// What a failed test has left behind would make the next one fail, too.
-  override func setUp() async throws {
-    try await super.setUp()
-    for name in ["journal", "endings"] {
-      let files = try? FileManager.default.contentsOfDirectory(at: folder(name), includingPropertiesForKeys: nil)
-      for file in files ?? [] { try? FileManager.default.removeItem(at: file) }
-    }
-  }
-
-  /// The proof that the whole thing works: our app is not running, and the text is in somebody else's app.
-  func testWritesIntoMessagesWhileSomebodySpeaks() throws {
+  /// The proof that the whole thing works: our app is not running, the keyboard shows the words, and the text ends up in
+  /// somebody else's app, in one piece.
+  func testShowsTheWordsAndWritesTheTextIntoMessages() throws {
+    try choose(preview)
     app.terminate()
     let field = openEmptyField()
     let before = try events().count
-    let shown = dictate(into: field, seconds: 9)
-    XCTAssertGreaterThanOrEqual(shown.count, 3, "the text does not grow while the operator speaks: \(shown)")
-    XCTAssertFalse(shown.contains { words($0).count > spoken.count + 10 }, "words are there twice: \(shown)")
+    let shown = try dictate(into: field, seconds: 9)
+    XCTAssertEqual(shown.field.count, 1, "the field changes while the operator speaks: \(shown.field)")
+    expectToGrow(shown.preview)
 
     waitForWords(spoken, in: field)
     expectNoOffer(in: messages)
+    XCTAssertFalse(messages.staticTexts["preview"].exists, "the words are still in the keyboard")
     XCTAssertEqual(app.state, .notRunning)
 
+    let effect = try XCTUnwrap(waitForEvent("effect.ended", after: before).last { $0.event == "effect.ended" })
+    XCTAssertEqual(effect.preview, true)
+    XCTAssertGreaterThan(effect.longest_gap_ms ?? 0, 0, "the effect has not moved")
     let new = try waitForEvent("text.inserted", after: before)
     XCTAssertEqual(new.last { $0.event == "text.ready" }?.words, spoken.split(separator: " ").count)
     XCTAssertEqual(new.last { $0.event == "text.inserted" }?.field_known, true, "iOS does not say which field this is")
     let written = try eventText().uppercased()
     for word in Set(spoken.split(separator: " ")) where word.count > 6 {
       XCTAssertFalse(written.contains(word), "a spoken word is in the events: \(word)")
+    }
+  }
+
+  func testWritesIntoMessagesWhileSomebodySpeaks() throws {
+    let field = openEmptyField()
+    let shown = try dictate(into: field, seconds: 9)
+    expectToGrow(shown.field)
+    XCTAssertEqual(shown.preview, [], "the words are in the keyboard, too")
+    waitForWords(spoken, in: field)
+    expectNoOffer(in: messages)
+  }
+
+  /// Opening the microphone takes iOS about a second. So the keyboard does that when it appears, and not after the tap,
+  /// unless the operator does not want it. After ten seconds without a tap, it lets the microphone go again.
+  func testHearsFromTheMomentOfTheTap() throws {
+    _ = openEmptyField()  // before the model has worked once, the microphone waits for the tap
+    // XCTest needs seconds to find a key in Messages, and the keyboard keeps a prepared microphone for ten seconds only.
+    // So the test learns its place here, and taps there without asking XCTest again.
+    let key = messages.buttons["dictate"].frame, corner = messages.coordinate(withNormalizedOffset: .zero)
+    // Ready and tapped at once; not wanted; ready, but tapped after the ten seconds for which the keyboard keeps it.
+    for (isReady, pause) in [(true, 0.6), (false, 3.0), (true, 12.0)] {
+      try choose { $0["keepsMicrophoneReady"] = isReady }
+      let before = try events().count, field = openMessageField()  // Messages can bring the keyboard back by itself
+      XCTAssertTrue(field.appears(within: 20), "no text field")
+      withoutWaiting { field.tap() }
+      let came = wait(upTo: 8) { (try? events().dropFirst(before).contains { $0.event == "keyboard.shown" }) ?? false }
+      if !came { showKeyboard(in: messages) }  // iOS can bring Apple's keyboard first
+      if isReady { _ = try waitForEvent("web.prepared", after: before) }
+      Thread.sleep(forTimeInterval: pause)  // a key that has just come takes no tap for 0.35 s
+      withoutWaiting { corner.withOffset(CGVector(dx: key.midX, dy: key.midY)).tap() }
+      _ = try waitForEvent("mic.first_sound", after: before)
+      let new = try events().dropFirst(before), opened = new.last { $0.event == "web.opened" }
+      let prepared = new.last { $0.event == "web.prepared" }?.date, age = opened?.date.flatMap { at in prepared.map(at.timeIntervalSince) }
+      let said = "trouble: \(opened?.trouble ?? "none"), \(age ?? 0) s after it was prepared"
+      if let age, age > 10.5 {
+        XCTAssertEqual(opened?.was_prepared, false, "it does not let go of the microphone, \(said)")
+      } else if (age ?? 0) < 9.5 {
+        XCTAssertEqual(opened?.was_prepared, isReady, said)
+      }
+      XCTAssertEqual(new.contains { $0.event == "web.prepared" }, isReady)
+      messages.buttons["cancel"].tap()
     }
   }
 
@@ -67,14 +104,35 @@ final class DictationTests: KeyboardTestCase {
 
   func testTheTextCompletesItselfAfterTheHomeScreen() throws {
     let field = openEmptyField()
-    try leaveWhileDictating(into: field) { XCUIDevice.shared.press(.home) }
-    home.icons["Messages"].firstMatch.tap()
+    try leaveWhileDictating(into: field, leaveApp)
+    comeBack()
+    waitForWords(spoken, in: field)
+    expectNoOffer(in: messages)
+  }
+
+  /// No word of it stands there yet. So only the operator knows whether it still belongs there.
+  func testAfterAPreviewTheTextWaitsForATap() throws {
+    try choose(preview)
+    let field = openEmptyField()
+    try leaveWhileDictating(into: field, seconds: 4, leaveApp)
+    comeBack()
+    XCTAssertTrue(messages.buttons["accept"].waitForExistence(timeout: 30), "nobody offers the text")
+    Thread.sleep(forTimeInterval: 1.1)  // so long these keys ignore taps
+    withoutWaiting(messages.buttons["discard"].tap)
+    expectNoOffer(in: messages)
+    XCTAssertTrue(isEmpty(field), "the field says: \(field.value ?? "nothing")")
+
+    // After the way back, XCTest can wait a minute before each tap, and the sentence would be over before anybody leaves.
+    try withoutWaiting { try leaveWhileDictating(into: field, leaveApp) }
+    comeBack()
+    acceptOffer(in: messages)
     waitForWords(spoken, in: field)
     expectNoOffer(in: messages)
   }
 
   /// iOS likes to end a keyboard that nobody sees. That is no reason for a pause.
   func testTheTextCompletesItselfAfterAnotherKeyboard() throws {
+    try XCTSkipIf(isDuo, "there, the globe is one of our keys, and it is not there while somebody speaks")
     let field = openEmptyField()
     try leaveWhileDictating(into: field, globe.tap)
     try endProcess(currentProcess())
@@ -83,40 +141,38 @@ final class DictationTests: KeyboardTestCase {
     XCTAssertEqual(try events().last { $0.event == "process.start" }?.endings, 0)
   }
 
-  /// In another app, only the operator knows whether the text belongs there.
+  /// In another app, only the operator knows whether the text belongs there. iOS shows the keyboard of that app before it
+  /// takes away the one that still records.
   func testATextWaitsInAnotherApp() throws {
-    let field = openEmptyField()
-    // In the middle of the sentence. At its end, all words could stand in the field already.
-    try leaveWhileDictating(into: field, seconds: 5) { XCUIDevice.shared.press(.home) }
     let other = openTryField()
     showKeyboard(in: app, field: other)
-    let accept = app.buttons["accept"]
-    XCTAssertTrue(accept.waitForExistence(timeout: 30), "nobody offers the text")
-    let offered = words(accept.label.replacing("Insert", with: "")).trimmingCharacters(in: .whitespaces)
-    let whole = offered.split(separator: " ").dropLast()  // the last word can be cut off
-    XCTAssertGreaterThan(whole.count, 5)
-    XCTAssertTrue(spoken.hasPrefix(whole.joined(separator: " ")), "the keyboard offers: \(offered)")
-    XCTAssertEqual(other.value as? String, "", "the text came by itself")
-    Thread.sleep(forTimeInterval: 0.5)  // the keyboard ignores taps on a key that has just appeared
-    accept.doubleTap()
-    waitForWords(offered, in: other)
-    expectNoOffer(in: app)
+    let field = openEmptyField()
+    try withoutWaiting {
+      // In the middle of the sentence. At its end, all words could stand in the field already.
+      try leaveWhileDictating(into: field, seconds: 5, app.activate)
+      let offered = acceptOffer(in: app) { XCTAssertEqual(other.value as? String, "", "the text came by itself") }
+      let whole = offered.split(separator: " ").dropLast()  // the last word can be cut off
+      XCTAssertGreaterThan(whole.count, 5)
+      XCTAssertTrue(spoken.hasPrefix(whole.joined(separator: " ")), "the keyboard offers: \(offered)")
+      waitForWords(offered, in: other)
+      expectNoOffer(in: app)
+    }
   }
 
   func testWordsSurviveWhenIOSEndsTheKeyboardWhileItRecords() throws {
-    try endTheKeyboard { field, process in _ = dictate(into: field, seconds: 9) { self.endProcess(process) } }
+    try endTheKeyboard { field, process in _ = try dictate(into: field, seconds: 9) { self.endProcess(process) } }
   }
 
   func testWordsSurviveWhenIOSEndsTheKeyboardWhileItReads() throws {
     try endTheKeyboard { field, process in
       let before = (try? events().count) ?? 0
       endSoon { [self] in (try? events())?.dropFirst(before).last?.event == "mic.closed" ? process : nil }
-      _ = dictate(into: field, seconds: 9)
+      _ = try dictate(into: field, seconds: 9)
     }
   }
 
   /// iOS does this when it needs memory, without a word to anybody.
-  private func endTheKeyboard(_ end: (XCUIElement, pid_t?) -> Void) throws {
+  private func endTheKeyboard(_ end: (XCUIElement, pid_t?) throws -> Void) throws {
     let field = openEmptyField()
     let start = try events().count
     globe.tap()
@@ -152,12 +208,13 @@ final class DictationTests: KeyboardTestCase {
     }
     field.tap()
     let key = messages.buttons["dictate"]
-    func isPaused() -> Bool { key.exists && (key.value as? String ?? "").hasPrefix("Try again") }
-    for _ in 0..<40 where !isPaused() {
+    func isPaused() -> Bool { key.exists && (key.value as? String ?? "").hasPrefix("The model did not load") }
+    for _ in 0..<40 {
+      if isPaused() { break }
       Thread.sleep(forTimeInterval: 1.5)
       if !key.exists { (globe.exists ? globe : field).tap() }  // iOS has put Apple's keyboard in its place, or none at all
     }
-    XCTAssertTrue((key.value as? String ?? "").contains("ended the keyboard twice"), "\(key.value ?? "nothing")")
+    XCTAssertTrue(isPaused(), "it loads the model again and again. The key says \(key.value ?? "nothing")")
     key.tap()
     waitForModel(in: messages)
   }
@@ -180,31 +237,19 @@ final class DictationTests: KeyboardTestCase {
     watcher.start()
   }
 
-  func testACancelTakesTheWordsBack() {
+  func testACancelTakesTheWordsBack() throws {
     let field = openEmptyField()
     field.typeText("Hello.")
-    let shown = dictate(into: field, seconds: 9, end: messages.buttons["cancel"].tap)
-    XCTAssertGreaterThanOrEqual(shown.count, 3)
+    let shown = try dictate(into: field, seconds: 9, end: messages.buttons["cancel"].tap)
+    XCTAssertGreaterThanOrEqual(shown.field.count, 3)
     let gone = expectation(for: NSPredicate(format: "value == 'Hello.'"), evaluatedWith: field)
     XCTAssertEqual(XCTWaiter().wait(for: [gone], timeout: 5), .completed, "the field says: \(field.value ?? "nothing")")
-  }
-
-  /// Once the keyboard is gone, nobody can finish the text.
-  func testHidingTheKeyboardFinishesTheText() throws {
-    let field = openEmptyField()
-    let before = try events().count
-    _ = dictate(into: field, seconds: 9, end: messages.buttons["hide keyboard"].tap)
-    waitForWords(spoken, in: field)
-    XCTAssertTrue(messages.buttons["dictate"].waitForNonExistence(timeout: 3), "the keyboard is still there")
-    XCTAssertEqual(try waitForEvent("keyboard.hidden", after: before).last { $0.event == "mic.stop" }?.reason, "hide")
-
-    showKeyboard(in: messages, field: field)
-    messages.buttons["hide keyboard"].tap()
-    XCTAssertTrue(messages.buttons["dictate"].waitForNonExistence(timeout: 3), "the keyboard is still there")
+    Thread.sleep(forTimeInterval: 3)
+    XCTAssertEqual(field.value as? String, "Hello.", "words of a cancelled dictation come back")
   }
 
   /// Apple's dictation does the same: what comes after the tap goes to the new place.
-  func testTheWordsFollowTheCursorIntoAnotherField() {
+  func testTheWordsFollowTheCursorIntoAnotherField() throws {
     let contacts = XCUIApplication(bundleIdentifier: "com.apple.MobileAddressBook")
     contacts.terminate()
     contacts.launch()
@@ -212,9 +257,14 @@ final class DictationTests: KeyboardTestCase {
     let first = contacts.textFields["First name"], second = contacts.textFields["Last name"]
     showKeyboard(in: contacts, field: first)
     waitForModel(in: contacts)
-    _ = dictate(in: contacts, into: first, seconds: 5, end: second.tap)
+    _ = try dictate(in: contacts, into: first, seconds: 5) { [self] in
+      // On a busy Mac, the first word can take longer.
+      let hasWord = expectation(for: NSPredicate { _, _ in MainActor.assumeIsolated { !self.isEmpty(first) } }, evaluatedWith: nil)
+      XCTAssertEqual(XCTWaiter().wait(for: [hasWord], timeout: 10), .completed, "no word came into the first field")
+      second.tap()
+    }
     Thread.sleep(forTimeInterval: 4)
-    contacts.buttons["dictate"].tap()
+    contacts.buttons["stop"].tap()
     let reached = expectation(for: NSPredicate { [self] _, _ in
       MainActor.assumeIsolated { words([first, second].map { $0.value as? String ?? "" }.joined(separator: " ")) == spoken }
     }, evaluatedWith: nil)
@@ -225,10 +275,37 @@ final class DictationTests: KeyboardTestCase {
 
   // MARK: Helpers
 
+  /// The other version of the live words, which shows them in the keyboard.
+  private func preview(_ settings: inout [String: Any]) { settings["live_transcription"] = true }
+
+  /// Words come while somebody speaks, and none of them is there twice.
+  private func expectToGrow(_ shown: [String]) {
+    XCTAssertGreaterThanOrEqual(shown.count, 3, "the words do not grow: \(shown)")
+    XCTAssertFalse(shown.contains { words($0).count > spoken.count + 10 }, "words are there twice: \(shown)")
+  }
+
+  /// Waits for a text that the keyboard offers, and takes it. Returns its words.
+  @discardableResult
+  private func acceptOffer(in host: XCUIApplication, before: () -> Void = {}) -> String {
+    let accept = host.buttons["accept"]
+    XCTAssertTrue(accept.waitForExistence(timeout: 30), "nobody offers the text")
+    let offered = words(accept.label.replacing("Insert", with: "")).trimmingCharacters(in: .whitespaces)
+    before()
+    Thread.sleep(forTimeInterval: 1.1)  // the keyboard ignores taps on a key that has just appeared
+    withoutWaiting(accept.doubleTap)  // after the way back, XCTest would wait two minutes for an animation
+    XCTAssertFalse(host.buttons["stop"].appears(within: 1), "the second tap has opened the microphone")
+    return offered
+  }
+
   private func leaveWhileDictating(into field: XCUIElement, seconds: TimeInterval = 9, _ leave: @escaping () -> Void) throws {
     let before = try events().count
-    _ = dictate(into: field, seconds: seconds, end: leave)
+    _ = try dictate(into: field, seconds: seconds, end: leave)
     _ = try waitForEvent("mic.closed", after: before)  // who is back within a second has not left
+  }
+
+  private func comeBack() {
+    if isDuo { return withoutWaiting(messages.activate) }
+    XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["Messages"].firstMatch.tap()
   }
 
   private var globe: XCUIElement { messages.buttons["Next keyboard"] }
@@ -251,21 +328,24 @@ final class DictationTests: KeyboardTestCase {
     XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 60), .completed, "\(host.buttons["dictate"].value ?? "nothing")")
   }
 
-  /// Returns what stood in the field meanwhile. Ends with a tap on the wide key, if nobody wants something else.
+  /// Returns what stood in the field and in the keyboard meanwhile. Ends with a tap on the key that stops, if nobody wants
+  /// something else.
+  @discardableResult
   private func dictate(
     in host: XCUIApplication? = nil, into field: XCUIElement, seconds: TimeInterval, end: (() -> Void)? = nil
-  ) -> [String] {
-    let host = host ?? messages
-    let key = host.buttons["dictate"]
-    key.tap()
-    waitForKey("Listening", in: host)
-    var shown: [String] = []
+  ) throws -> (field: [String], preview: [String]) {
+    let host = host ?? messages, preview = host.staticTexts["preview"]
+    try startDictation(in: host)
+    var shown: (field: [String], preview: [String]) = ([], [])
+    let hasPreview = preview.exists, end = end ?? host.buttons["stop"].tap
     let stop = Date(timeIntervalSinceNow: seconds)
     while Date.now < stop {
       let text = field.value as? String ?? ""
-      if text != shown.last { shown.append(text) }
+      if text != shown.field.last { shown.field.append(text) }
+      let words = hasPreview && preview.exists ? preview.label : nil  // once the dictation is over, it is gone
+      if let words, words != shown.preview.last { shown.preview.append(words) }
     }
-    (end ?? key.tap)()
+    end()
     return shown
   }
 

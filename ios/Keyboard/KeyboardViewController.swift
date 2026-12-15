@@ -7,17 +7,19 @@ import YatCore
 class KeyboardViewController: UIInputViewController {
   /// iOS makes a new one almost every time the keyboard appears, and keeps many of the old ones for hours.
   private static let all = NSHashTable<KeyboardViewController>.weakObjects()
+  static var count: Int { all.allObjects.count }
   static var withKeys: Int { all.allObjects.count { $0.keyboard != nil } }
 
   private var height: NSLayoutConstraint?
   private var keysHeight: NSLayoutConstraint?
   private var keyboard: KeyboardView?
-  private var returnKey = UIReturnKeyType.default { didSet { keyboard?.returnKey = returnKey } }
+  private var returnKey = UIReturnKeyType.default { didSet { keyboard?.row.returnKey = returnKey } }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     Self.all.add(self)
-    let height = view.heightAnchor.constraint(equalToConstant: wantedHeight)
+    KeyboardProcess.shared.readSettings()
+    let height = view.heightAnchor.constraint(equalToConstant: KeyPanel.height(look))
     height.priority = .init(999)  // iOS adds a required height of its own for a moment
     height.isActive = true
     self.height = height
@@ -27,19 +29,21 @@ class KeyboardViewController: UIInputViewController {
     guard keyboard == nil else { return }
     let keyboard = KeyboardView(
       process: KeyboardProcess.shared,
-      // All other iPhones without a home button have one below the keyboard. iOS must not be asked: see `viewWillAppear`.
-      hasGlobe: Device.isDuo,
       onTap: { [weak self] in self.map(KeyboardProcess.shared.tapped) },
+      onInsert: { [weak self] in self.map(KeyboardProcess.shared.insertOffer) },
       onDelete: { [weak self] in self?.delete(word: $0) },
-      onReturn: { [weak self] in self?.textDocumentProxy.insertText("\n") })
-    keyboard.globe.addTarget(self, action: #selector(touchedGlobe), for: .allTouchEvents)
-    keyboard.returnKey = returnKey
+      onType: { [weak self] in self?.type($0) },
+      onSettings: { [weak self] in self?.openApp() })
+    keyboard.row.globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+    keyboard.look = look
+    keyboard.row.returnKey = returnKey
+    keyboard.onResize = { [weak self] in self?.view.setNeedsLayout() }
     keyboard.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(keyboard)
     self.keyboard = keyboard
     // In the first moment the view is much higher, until iOS takes the height from above. With a height of their own at
     // the bottom, the keys are in their place from the start.
-    let height = keyboard.heightAnchor.constraint(equalToConstant: wantedHeight)
+    let height = keyboard.heightAnchor.constraint(equalToConstant: keyboard.height)
     keysHeight = height
     NSLayoutConstraint.activate([
       height,
@@ -49,34 +53,67 @@ class KeyboardViewController: UIInputViewController {
     ])
   }
 
-  /// Called with a window before anything is drawn, and again after a rotation.
+  /// Called with a window before anything is drawn, and again after a rotation. iOS gives a keyboard another height in one
+  /// jump, whatever it is asked for.
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
-    for height in [height, keysHeight] where height?.constant != wantedHeight { height?.constant = wantedHeight }
+    if keyboard?.look != look { keyboard?.look = look }
+    let wanted = keyboard?.height ?? KeyPanel.height(look)
+    for height in [height, keysHeight] where height?.constant != wanted { height?.constant = wanted }
+  }
+
+  private func type(_ text: String) {
+    KeyboardProcess.shared.delivery.whenReadable { [weak self] in self?.textDocumentProxy.insertText(text) }
   }
 
   private func delete(word: Bool) {
-    let before = textDocumentProxy.documentContextBeforeInput ?? ""
-    let end = before.reversed().drop(while: \.isWhitespace).drop { !$0.isWhitespace }
-    for _ in 0..<(word ? max(1, before.count - end.count) : 1) { textDocumentProxy.deleteBackward() }
+    KeyboardProcess.shared.delivery.whenReadable { [weak self] in
+      guard let field = self?.textDocumentProxy else { return }
+      let before = word ? field.documentContextBeforeInput ?? "" : ""
+      let end = before.reversed().drop(while: \.isWhitespace).drop { !$0.isWhitespace }
+      for _ in 0..<max(1, before.count - end.count) { field.deleteBackward() }
+    }
   }
 
-  /// A long press shows the list of keyboards, and only iOS can do that. While somebody speaks, the text comes first.
-  @objc private func touchedGlobe(_ globe: UIView, with event: UIEvent) {
-    guard KeyboardProcess.shared.center.isRecording else { return handleInputModeList(from: globe, with: event) }
-    guard event.allTouches?.first?.phase == .ended else { return }
-    KeyboardProcess.shared.leave(because: "globe") { [weak self] in self?.advanceToNextInputMode() }
+  /// Undocumented: the application object of a keyboard is in the responder chain, and opens addresses like any other.
+  private func openApp() {
+    var next: UIResponder? = self
+    while let responder = next, !(responder is UIApplication) { next = responder.next }
+    guard let iOS = next as? UIApplication, let app = URL(string: "yatyat://preferences") else { return }
+    iOS.open(app, options: [:], completionHandler: nil)
   }
 
-  /// Puts on the theme that was chosen in the app.
-  func dress(_ choices: Settings.Values) { keyboard?.theme = .named(choices.theme) }
+  /// Something may have been chosen in the app.
+  func lookMayHaveChanged() { if keyboard?.look != look { view.setNeedsLayout() } }
+
+  /// What the look depends on. The screen is another one when an iPhone is turned or unfolded.
+  private struct Cause: Equatable {
+    var choices: Settings.Values, screen: AppleKeys.Screen, letters: UIContentSizeCategory
+  }
+  private var known: (cause: Cause, look: Look)?
+
+  /// Asking iOS for the height of its keys takes half a millisecond, too long while something moves.
+  private var look: Look {
+    let size = view.window?.windowScene?.screen.bounds.size ?? .zero
+    let screen = AppleKeys.Screen(size: size, traits: traitCollection)
+    let cause = Cause(choices: KeyboardProcess.shared.choices, screen: screen, letters: traitCollection.preferredContentSizeCategory)
+    if let known, known.cause == cause { return known.look }
+    let look = Look(cause.choices, on: screen, for: traitCollection)
+    known = (cause, look)
+    return look
+  }
+
+  func hear(_ levels: [Double]) { keyboard?.recording.hear(levels) }
 
   /// Nothing here may read the text field. iOS swaps all that it knows of the field several times in these milliseconds,
   /// on another thread, and who reads at that moment ends the keyboard. `needsInputModeSwitchKey` is read from there, too.
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    addKeys()
     KeyboardProcess.shared.willAppear(self)
+    addKeys()
+    keyboard?.above = nil  // who comes back wants to speak
+    keyboard?.row.turn(to: 0, isAnimated: false)
+    lookMayHaveChanged()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -102,24 +139,29 @@ class KeyboardViewController: UIInputViewController {
     KeyboardProcess.shared.lowMemory()
   }
 
-  isolated deinit {
-    // iOS 27 never releases the input view of a released controller, so at least its content has to go.
-    viewIfLoaded?.subviews.forEach { $0.removeFromSuperview() }
-  }
+  isolated deinit { if let view = viewIfLoaded { Self.release(view) } }
 
-  private var wantedHeight: CGFloat { KeyRow.height(isLow: traitCollection.verticalSizeClass == .compact) }
+  /// Since iOS 27, the input view of a released controller stays for ever: it owns two views that own it.
+  static func release(_ view: UIView) {
+    for part in view.subviews { part.removeFromSuperview() }
+    for name in ["_leftContentView", "_rightContentView"] {
+      guard view is UIInputView, let part = class_getInstanceVariable(UIInputView.self, name),
+        ivar_getTypeEncoding(part).map({ String(cString: $0) })?.hasPrefix("@") == true
+      else { continue }
+      object_setIvar(view, part, nil)
+    }
+  }
 
   /// Between these two calls, iOS swaps what it knows of the text field.
   override func textWillChange(_ textInput: (any UITextInput)?) {
     super.textWillChange(textInput)
-    KeyboardProcess.shared.delivery.isFieldChanging = true
+    KeyboardProcess.shared.delivery.fieldWillChange(of: self)
   }
 
   /// The text or the cursor has changed, no matter who did it. Also called whenever the keyboard appears.
   override func textDidChange(_ textInput: (any UITextInput)?) {
     super.textDidChange(textInput)
-    KeyboardProcess.shared.delivery.isFieldChanging = false
+    KeyboardProcess.shared.fieldDidChange(of: self)
     returnKey = textDocumentProxy.returnKeyType ?? .default
-    KeyboardProcess.shared.textChanged()
   }
 }

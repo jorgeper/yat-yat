@@ -1,114 +1,91 @@
 import UIKit
 
-/// The wide key. It starts and ends a dictation, and says what there is to know. While it listens, bars move with the
-/// voice.
+/// The wide key. It starts a dictation, and shows messages.
 final class DictateKey: UIControl {
-  enum Content: Equatable {
-    /// A second, smaller line can say more.
-    case words(title: String, detail: String, symbol: String)
-    case sound(level: Double)
+  struct Content: Equatable {
+    /// Something that the operator has to know or do first. It takes the place of "Dictate".
+    var message: String?
+    /// A second line.
+    var detail = ""
   }
 
-  private let icon = UIImageView()
+  private let icon = UIImageView(image: UIImage(named: "tray-idle"))
   private let title = UILabel()
   private let detail = UILabel()
-  private let words: UIStackView
-  private let stop = UIImageView(image: UIImage(systemName: "stop.fill"))
-  private let bars = SoundBars()
+  /// The detail stands below the title, or beside it when the key is low.
+  private let words = UIStackView()
+  private lazy var sides = [icon.heightAnchor, icon.widthAnchor].map { $0.constraint(equalToConstant: 0) }
 
-  var theme = Theme.standard { didSet { paint() } }
-  var content = Content.words(title: "", detail: "", symbol: "") { didSet { if content != oldValue { show(oldValue) } } }
+  var look = Look() { didSet { if look != oldValue { paint() } } }
+  var content = Content() { didSet { if content != oldValue { show() } } }
+  /// Where a finger has touched it last, from the left side of the window. This belongs to the dictation and not to the
+  /// view: iOS makes a new one when somebody goes to another text field while they speak.
+  static var touched: CGFloat?
 
   init() {
+    super.init(frame: .zero)
     let line = UIStackView(arrangedSubviews: [icon, title])
     line.spacing = 7
     line.alignment = .center
-    words = UIStackView(arrangedSubviews: [line, detail])
-    words.axis = .vertical
+    for part in [line, detail] { words.addArrangedSubview(part) }
     words.alignment = .center
-    words.spacing = 2
-    super.init(frame: .zero)
-
-    layer.cornerCurve = .continuous
-    icon.preferredSymbolConfiguration = .init(pointSize: 17, weight: .semibold)
-    detail.numberOfLines = 2
-    detail.textAlignment = .center
-    detail.adjustsFontSizeToFitWidth = true
-    detail.minimumScaleFactor = 0.8
-    stop.preferredSymbolConfiguration = .init(pointSize: 15, weight: .semibold)
-    stop.contentMode = .center
-
-    for view in [words, stop, bars] {
-      view.isUserInteractionEnabled = false
-      addSubview(view)
+    words.isUserInteractionEnabled = false
+    icon.contentMode = .scaleAspectFit
+    for label in [title, detail] {
+      label.adjustsFontSizeToFitWidth = true
+      label.minimumScaleFactor = Self.smallest
     }
     words.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      words.centerXAnchor.constraint(equalTo: centerXAnchor), words.centerYAnchor.constraint(equalTo: centerYAnchor),
-      words.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 10),
-    ])
-
+    addSubview(words)
+    let edge = words.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 8)
+    edge.priority = .init(999)  // beside an offer, there is hardly room for the sign
+    NSLayoutConstraint.activate(
+      [words.centerXAnchor.constraint(equalTo: centerXAnchor), words.centerYAnchor.constraint(equalTo: centerYAnchor), edge] + sides)
     isAccessibilityElement = true
     accessibilityTraits = .button
     accessibilityIdentifier = "dictate"
     accessibilityLabel = "Dictate"
+    layer.cornerCurve = .continuous
+    (title.textColor, detail.textColor, icon.tintColor) = (.label, .secondaryLabel, .label)
     paint()
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
-  override var isHighlighted: Bool { didSet { alpha = isHighlighted ? 0.75 : 1 } }
+  /// Smaller than this, nobody could read the letters.
+  static let smallest = 0.7
 
-  private var isSound: Bool { if case .sound = content { true } else { false } }
+  override var isHighlighted: Bool { didSet { if isHighlighted != oldValue { paint() } } }
 
-  private func paint() {
-    backgroundColor = isSound ? theme.listening : theme.dictate
-    for label in [title, detail] { label.textColor = theme.dictateText }
-    icon.tintColor = theme.dictateText
-    stop.tintColor = theme.sound[0]
-    if bars.theme != theme { bars.theme = theme }
-
-    func font(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
-      let system = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
-      return UIFont(descriptor: system.fontDescriptor.withDesign(theme.font) ?? system.fontDescriptor, size: size)
-    }
-    (title.font, detail.font) = (font(17, .semibold), font(12, .regular))
-    setNeedsLayout()
+  override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+    Self.touched = touch.location(in: nil).x
+    return super.beginTracking(touch, with: event)
   }
 
-  private func show(_ old: Content) {
-    switch content {
-    case .words(let title, let detail, let symbol):
-      self.title.text = title
-      self.detail.text = detail
-      icon.image = UIImage(systemName: symbol)
-      bars.isMoving = false
-    case .sound(let level):
-      bars.level = level
-      bars.isMoving = true
-    }
-    for view in [stop, bars] { view.isHidden = !isSound }
-    words.isHidden = isSound
+  private func paint() {
+    backgroundColor = isHighlighted ? .pressedKey : .key
+    layer.cornerRadius = look.radius
+    (words.axis, words.spacing) = look.hasLowKeys ? (.horizontal, 8) : (.vertical, 1)
+    show()
+  }
+
+  private func show() {
+    let name = "Dictate"
+    title.text = content.message ?? name
+    // A message can be long, and the key is not wider in a larger size.
+    title.font = content.message == nil ? .systemFont(ofSize: look.title, weight: .semibold) : .systemFont(ofSize: 13, weight: .medium)
+    detail.text = content.detail
+    detail.font = .systemFont(ofSize: 12)
+    for side in sides { side.constant = look.title * 1.3 }
+    accessibilityValue = [content.message ?? name, content.detail].filter { !$0.isEmpty }.joined(separator: ". ")
     setNeedsLayout()
-    accessibilityValue = switch content {
-    case .words(let title, let detail, _): [title, detail].filter { !$0.isEmpty }.joined(separator: ". ")
-    case .sound: "Listening"
-    }
-    if case .sound = old, isSound { return }
-    UIView.transition(with: self, duration: 0.15, options: [.transitionCrossDissolve, .allowUserInteraction]) { self.paint() }
   }
 
   override func layoutSubviews() {
-    layer.borderWidth = 1
-    layer.borderColor = theme.edge.resolvedColor(with: traitCollection).cgColor  // a layer does not follow the dark mode
     let hasRoomForWords = bounds.width >= 110  // less beside an offer
+    icon.isHidden = hasRoomForWords && content.message != nil  // as on the Mac
     title.isHidden = !hasRoomForWords
-    detail.isHidden = !hasRoomForWords || detail.text?.isEmpty != false
+    detail.isHidden = !hasRoomForWords || content.detail.isEmpty
     super.layoutSubviews()
-
-    stop.frame = CGRect(x: 0, y: 0, width: 44, height: bounds.height)
-    bars.frame = theme.style == .bars
-      ? bounds.insetBy(dx: 42, dy: bounds.height * 0.2)
-      : bounds.inset(by: .init(top: bounds.height * 0.1, left: 44, bottom: bounds.height * 0.1, right: 16))
   }
 }

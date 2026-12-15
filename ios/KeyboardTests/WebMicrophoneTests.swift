@@ -24,6 +24,7 @@ final class WebMicrophoneTests {
     }
     """
   private var obstacle: @MainActor () async -> MicrophoneFailure? = { nil }
+  private var mayBeReady = false
   private var received: [MicrophoneEvent] = []
 
   private lazy var microphone: WebMicrophone = {
@@ -32,6 +33,7 @@ final class WebMicrophoneTests {
       await self?.obstacle()
     }
     microphone.onEvent = { [weak self] in self?.received.append($1) }
+    microphone.mayBeReady = { [weak self] in self?.mayBeReady == true }
     microphone.move(to: window.rootViewController!.view)
     return microphone
   }()
@@ -43,9 +45,7 @@ final class WebMicrophoneTests {
     window.isHidden = false
   }
 
-  deinit {
-    MainActor.assumeIsolated { window.isHidden = true }
-  }
+  isolated deinit { window.isHidden = true }
 
   @Test func recordsUntilItIsStopped() async throws {
     microphone.start(1)
@@ -111,6 +111,177 @@ final class WebMicrophoneTests {
     try await until { hasEnded }
     try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
   }
+
+  // MARK: Open before the tap
+
+  /// Nothing that was said before the tap may leave the page.
+  @Test func hearsAtOnceWhenItWasReady() async throws {
+    (mayBeReady, addition) = (true, "openingTakes = 600")
+    try await until { microphone.page == .ready && page?.microphoneCaptureState == .active }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(received.isEmpty)
+    let start = ContinuousClock.now
+    microphone.start(1)
+    try await until { loudest > 0 }
+    #expect(ContinuousClock.now - start < .milliseconds(400))
+    microphone.stop(1)
+    try await until { hasEnded }
+    #expect(received.last == .closed(reason: "stopped"))
+
+    received = []
+    microphone.start(2)  // it has stayed open
+    try await until { loudest > 0 }
+    #expect(try await page?.evaluateJavaScript("streams.length") as? Int == 1)
+    microphone.stop(2)
+    try await until { hasEnded }
+    microphone.rest()
+    try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
+  }
+
+  @Test func aTapWaitsForAMicrophoneThatIsAlreadyOpening() async throws {
+    (mayBeReady, addition) = (true, "openingTakes = 800")
+    try await until { microphone.page == .ready }
+    try await Task.sleep(for: .milliseconds(200))
+    microphone.start(1)
+    try await until { loudest > 0 }
+    #expect(try await page?.evaluateJavaScript("streams.length") as? Int == 1)
+    microphone.stop(1)
+    try await until { hasEnded }
+  }
+
+  @Test func doesNotStayReadyForLong() async throws {
+    mayBeReady = true
+    addition = "const early = prepare, begin = startRecording; prepare = () => early(1); startRecording = n => begin(n, 1)"
+    try await until { microphone.page == .ready && page?.microphoneCaptureState == .active }
+    try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
+    microphone.start(1)
+    try await until { loudest > 0 }
+    microphone.stop(1)
+    try await until { hasEnded }
+    try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
+    #expect(received.last == .closed(reason: "stopped"))
+  }
+
+  /// The keyboard has been open for a while. Music, for example, has begun or ended since.
+  @Test(arguments: [true, false]) func whatCountsIsWhetherItMayStayOpenAtTheTap(mayStay: Bool) async throws {
+    mayBeReady = !mayStay
+    addition = "prepare = () => {}"
+    try await until { microphone.page == .ready }
+    try await Task.sleep(for: .seconds(3.5))  // by then, the page thinks that the keyboard has gone
+    mayBeReady = mayStay
+    microphone.start(1)
+    try await until { loudest > 0 }
+    microphone.stop(1)
+    try await until { hasEnded }
+    #expect(try await page?.evaluateJavaScript("spare !== null") as? Bool == mayStay)
+    if !mayStay { try await until { page?.microphoneCaptureState == WKMediaCaptureState.none } }
+  }
+
+  /// On an iPhone Duo, the ready microphone was of no use once, and the dictation began a second late.
+  @Test func wakesAReadyMicrophone() async throws {
+    mayBeReady = true
+    try await until { microphone.page == .ready && page?.microphoneCaptureState == .active }
+    try await Task.sleep(for: .milliseconds(500))
+    try await run("spare.parts.context.suspend()")
+    try await Task.sleep(for: .seconds(1))
+    microphone.start(1)
+    try await until { loudest > 0 }
+    #expect(try await page?.evaluateJavaScript("streams.length") as? Int == 1)
+    microphone.stop(1)
+    try await until { hasEnded }
+  }
+
+  /// Nobody calls `rest` here, and it would stay ready for a minute.
+  @Test func closesWhenAReadyKeyboardIsGone() async throws {
+    (mayBeReady, addition) = (true, "const early = prepare; prepare = () => early(60)")
+    try await until { microphone.page == .ready && page?.microphoneCaptureState == .active }
+    let first = try #require(page)
+    window.rootViewController?.view.removeFromSuperview()
+    try await untilItHasClosed(first)
+  }
+
+  /// iOS can end the keyboard without a word to the page. A page that nobody sees would close its microphone by itself, so
+  /// this one stays visible.
+  @Test func closesAReadyMicrophoneWithoutASignOfLife() async throws {
+    (mayBeReady, addition) = (true, "const early = prepare; prepare = () => early(60)")
+    try await until { microphone.page == .ready && page?.microphoneCaptureState == .active }
+    try await run("signOfLife = () => {}")
+    try await untilItHasClosed(try #require(page))
+  }
+
+  enum Opening: CaseIterable { case early, afterATap }
+
+  /// In a page that nobody sees any more, the sound never begins. The microphone is open already then.
+  @Test(arguments: Opening.allCases)
+  func closesWhenTheKeyboardGoesInTheMiddleOfOpening(opening: Opening) async throws {
+    (mayBeReady, addition) = (opening == .early, "AudioContext.prototype.resume = () => new Promise(() => {})")
+    try await until { microphone.page == .ready }
+    if opening == .afterATap { microphone.start(1) }
+    try await until { page?.microphoneCaptureState == .active }
+    let page = try #require(page)
+    if opening == .early { microphone.rest() } else { page.removeFromSuperview() }  // nobody says anything to the page
+    try await untilItHasClosed(page)
+  }
+
+  /// Asks the page itself. For one that nobody sees, WebKit can say for ever that its microphone is muted.
+  private func untilItHasClosed(_ page: WKWebView, _ location: SourceLocation = #_sourceLocation) async throws {
+    let question = "streams.length > 0 && streams.every(stream => stream.getTracks().every(track => track.readyState === 'ended'))"
+    for _ in 0..<100 {
+      if try await page.evaluateJavaScript(question) as? Bool == true { return }
+      try await Task.sleep(for: .milliseconds(100))
+    }
+    Issue.record("the microphone is still open", sourceLocation: location)
+  }
+
+  /// Three blocks of 40 ms. The third one comes twice as late as it should.
+  @Test func countsWhatItHears() async throws {
+    try await until { microphone.page == .ready }
+    let heard = try await page?.evaluateJavaScript(
+      """
+      const heard = {blocks: 0, empty: 0, missing: 0, loudest: 0, quiet: 0}
+      for (const [time, level] of [[1, 0.5], [1.04, 0], [1.12, 0.01]]) count(heard, new Float32Array(2048).fill(level), 0.04, time)
+      const counts = [heard.blocks, heard.empty, Math.round(heard.missing * 1000), heard.quiet]
+      counts
+      """) as? [Int]
+    #expect(heard == [3, 1, 40, 2])
+  }
+
+  /// A call takes the microphone, or iOS does not give it. Nobody has tapped yet, so nobody needs to know.
+  @Test(arguments: ["streams[0].getTracks()[0].stop()", "refusals = 1"])
+  func aTapOpensAnotherOneWhenTheReadyOneIsDead(trouble: String) async throws {
+    mayBeReady = true
+    addition = """
+      let refusals = 0
+      const original = navigator.mediaDevices.getUserMedia
+      navigator.mediaDevices.getUserMedia = async wish => {
+        if (refusals-- > 0) throw new DOMException('', 'NotAllowedError')
+        return original(wish)
+      }
+      """ + (trouble.hasPrefix("refusals") ? ";" + trouble : "")
+    try await until { microphone.page == .ready }
+    try await Task.sleep(for: .seconds(1))
+    if !trouble.hasPrefix("refusals") { try await run(trouble) }
+    #expect(received.isEmpty)
+    let first = page
+    microphone.start(1)
+    try await until { loudest > 0 }
+    #expect(page === first)
+    microphone.stop(1)
+    try await until { hasEnded }
+  }
+
+  /// Most people tap after a pause. Then there is nothing to wait for.
+  @Test(arguments: [true, false]) func waitsForTheLastSyllableOnlyIfSomebodySpeaks(isQuiet: Bool) async throws {
+    addition = "isQuiet = () => \(isQuiet)"
+    microphone.start(1)
+    try await until { received.count > 8 }
+    let start = ContinuousClock.now
+    microphone.stop(1)
+    try await until { hasEnded }
+    #expect((ContinuousClock.now - start < .milliseconds(150)) == isQuiet)
+  }
+
+  // MARK: The screen
 
   /// iOS allows this only right after a tap, and opening the microphone can take a second.
   @Test(arguments: [true, false]) func keepsTheScreenOnWhileItRecords(opens: Bool) async throws {
@@ -207,6 +378,18 @@ final class WebMicrophoneTests {
     try await until { hasEnded }
   }
 
+  /// Who has tapped and changed their mind still wants to dictate later.
+  @Test func replacesASleepingPageAlthoughNobodyWaits() async throws {
+    try await until { microphone.page == .ready }
+    let first = page
+    try await run("hello = () => {}")
+    microphone.move(to: window.rootViewController!.view)
+    microphone.start(1)
+    microphone.stop(1)
+    try await until { hasEnded }
+    try await until { page != nil && page !== first && microphone.page == .ready }
+  }
+
   @Test func endsWithTheSoundSoFarWhenTheWebProcessEnds() async throws {
     microphone.start(1)
     try await until { loudest > 0 }
@@ -244,11 +427,11 @@ final class WebMicrophoneTests {
     // The page is ready before the answer, and must not be asked.
     obstacle = { [weak self] in
       try? await self?.until { self?.microphone.page == .ready }
-      return .noFullAccess
+      return .notAllowed
     }
     microphone.start(1)
     try await until { hasEnded }
-    #expect(received == [.failed(.noFullAccess)])
+    #expect(received == [.failed(.notAllowed)])
     #expect(microphone.page == .ready)
     #expect(try await page?.evaluateJavaScript("streams.length") as? Int == 0)
   }
@@ -272,6 +455,7 @@ final class WebMicrophoneTests {
     try await until { hasEnded }
     #expect(received == [.failed(.taken)])
     #expect(page === first)
+    #expect(try await page?.evaluateJavaScript("wanted") as? Int == 0, "the keyboard could never get ready again")
     try await until { page?.microphoneCaptureState == WKMediaCaptureState.none }
   }
 

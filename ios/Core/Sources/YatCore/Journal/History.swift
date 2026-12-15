@@ -1,6 +1,6 @@
 import Foundation
 
-/// The last texts, for the app to show. There are none unless the operator has switched that on.
+/// The last texts, for the app to show. There are none if the operator has switched that off.
 public struct History: Sendable {
   public struct Entry: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
@@ -24,10 +24,14 @@ public struct History: Sendable {
   ///
   /// It asks the settings itself. iOS can have frozen this process since the operator switched the history off.
   public func add(_ entry: Entry) {
-    guard Settings(shared).read()?.keepsHistory == true, let file = try? file(entry.id) else { return }
+    guard keepsHistory, let file = try? file(entry.id) else { return }
     try? JSONEncoder().encode(entry).write(to: file, options: .atomic)
+    // The app switches the history off first and then clears it. So a text written after the clear sees that here.
+    guard keepsHistory else { return remove(entry.id) }
     entries().dropFirst(Self.most).map(\.id).forEach(remove)
   }
+
+  private var keepsHistory: Bool { Settings(shared).read()?.keepsHistory == true }
 
   /// Newest first.
   public func entries() -> [Entry] {

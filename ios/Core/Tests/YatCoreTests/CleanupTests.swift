@@ -12,11 +12,11 @@ struct CleanupTests {
   private let cleanup = Cleanup()
 
   @Test(arguments: [
-    // German words that Yat Yat's list takes out.
+    // Fillers in English, but not here.
     "Wir treffen uns um halb acht, und er bringt Kuchen mit.", "Um das zu testen, um Himmels willen!", "Die Zeit ist um.",
     "Das ist mir eh egal, wie eh und je.", "Ah, okay.", "Er kam, um, wie er sagte, zu helfen.",
     // Units and answers.
-    "Die alte Kamera nimmt 35 mm Film.", "It rained 5 mm.", "Mhm.", "Hm.", "Mhm, aber erst morgen.", "Uh-huh, mm-hmm.",
+    "Die alte Kamera nimmt 35 mm Film.", "It rained 5 mm.", "Mhm.", "Mhm, aber erst morgen.", "Uh-huh, mm-hmm.",
     // Words that are right twice.
     "Die Gebäude, die die Skyline ausmachen", "Ich glaube, dass das das Problem ist.", "Formen Sie sie dann zu einem Ball.",
     "Der Prozess, der der Bevölkerung hilft", "Wenn er er selbst ist", "Baden Baden", "Nein nein, sehr sehr gut",
@@ -46,7 +46,11 @@ struct CleanupTests {
     ("Uh, iPhone and iPad", "iPhone and iPad"),
     ("Wir nehmen z.B. äh ein Haus. Äh und e.g. uh the map", "Wir nehmen z.B. ein Haus. Und e.g. the map"),
     ("Ich glaube, dass dass es geht, weil weil the the store and and and we we know.", "Ich glaube, dass es geht, weil the store and we know."),
-    ("Äh.", ""), ("Uh uh", ""),
+    ("Äh.", ""), ("Uh uh", ""), ("Hm.", ""), ("Hmm, mm, mh, ehh, mmm, uhhh", ""),
+    // "um" in both languages.
+    ("Um, I think we should go.", "I think we should go."), ("So um let's go", "So let's go"), ("Um um yes", "Yes"), ("Um.", ""),
+    ("So um um let's go", "So let's go"), ("We um ähm um leave at ten.", "We leave at ten."),
+    ("The meeting is um at ten. Wir treffen uns um zehn.", "The meeting is at ten. Wir treffen uns um zehn."),
   ])
   func takesOutWhatNobodyWantsToRead(dictated: String, text: String) { #expect(cleanup.clean(dictated) == text) }
 

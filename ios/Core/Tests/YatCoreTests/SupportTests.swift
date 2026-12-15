@@ -43,7 +43,7 @@ struct SupportTests {
     #expect(try Data(contentsOf: folder.folder("events").appending(path: "keyboard.old.jsonl")).count == 600_000)
   }
 
-  /// iOS can grant Full Access a moment after the keyboard has started.
+  /// Whatever keeps the keyboard from its folder can pass.
   @Test func worksWhenTheFolderCanBeUsedOnlyLater() throws {
     try Data().write(to: place)  // a file in its place: no folder can be made
     let events = Events(process: "keyboard", in: folder), settings = Settings(folder)

@@ -2,68 +2,71 @@ import UIKit
 import YatCore
 
 /// Connects the keys with the dictation.
-final class KeyboardView: UIView {
+final class KeyboardView: KeyPanel {
   private let process: KeyboardProcess
-  private let row: KeyRow
   private let touch = UIImpactFeedbackGenerator(style: .medium)
   private var wasListening: Bool
   private var clock: Task<Void, Never>?
+  /// Since when the keyboard asks whether the words shall really go, and what ends that.
+  private var question: (since: ContinuousClock.Instant, end: Task<Void, Never>)? { didSet { setNeedsUpdateProperties() } }
 
   init(
-    process: KeyboardProcess, hasGlobe: Bool, onTap: @escaping () -> Void, onDelete: @escaping @MainActor (_ word: Bool) -> Void,
-    onReturn: @escaping () -> Void
+    process: KeyboardProcess, onTap: @escaping () -> Void, onInsert: @escaping () -> Void,
+    onDelete: @escaping @MainActor (_ word: Bool) -> Void, onType: @escaping (String) -> Void, onSettings: @escaping () -> Void
   ) {
     self.process = process
     wasListening = process.center.listeningSince != nil
-    row = KeyRow(hasGlobe: hasGlobe)
-    super.init(frame: .zero)
-
+    super.init()
     accessibilityIdentifier = "keyboard"
-    backgroundColor = .black.withAlphaComponent(0.001)  // iOS drops touches that land on nothing drawn
-    row.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(row)
-    NSLayoutConstraint.activate([
-      row.leadingAnchor.constraint(equalTo: leadingAnchor), row.trailingAnchor.constraint(equalTo: trailingAnchor),
-      row.topAnchor.constraint(equalTo: topAnchor), row.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
     row.onDictate = onTap
-    row.newline.addAction(UIAction { _ in onReturn() }, for: .touchUpInside)
-    row.hide.addAction(UIAction { _ in process.hide() }, for: .touchUpInside)
-    row.cancel.addAction(UIAction { _ in process.cancel() }, for: .touchUpInside)
+    row.newline.addAction(UIAction { _ in onType("\n") }, for: .touchUpInside)
+    row.emoji.addAction(UIAction { [weak self] _ in self?.toggle { EmojiPicker(onType) } }, for: .touchUpInside)
     row.discard.addAction(UIAction { _ in process.delivery.discard() }, for: .touchUpInside)
-    row.onAccept = { process.accept($0) }
+    row.accept.addAction(UIAction { _ in onInsert() }, for: .touchUpInside)
+    row.settings.addAction(UIAction { _ in onSettings() }, for: .touchUpInside)
+    // Before the first sound, there is nothing to write.
+    recording.stop.addAction(UIAction { _ in process.center.phase == .starting ? process.cancel() : onTap() }, for: .touchDown)
+    recording.cancel.addAction(UIAction { [weak self] _ in self?.cancel() }, for: .touchUpInside)
     repeatWhileHeld(row.delete, onDelete)
   }
 
   required init?(coder: NSCoder) { fatalError("not used") }
 
-  var globe: UIButton { row.globe }
-  var returnKey: UIReturnKeyType {
-    get { row.returnKey }
-    set { if row.returnKey != newValue { row.returnKey = newValue } }
-  }
-  var theme: Theme {
-    get { row.theme }
-    set { if row.theme != newValue { row.theme = newValue } }
+  /// What is cancelled is gone. A finger that wants to stop where it began must not do that by mistake, and the second tap of
+  /// a quick one is no answer. Who uses VoiceOver has heard what the key does.
+  private func cancel() {
+    guard beganAtCancel, process.center.phase != .starting, !UIAccessibility.isVoiceOverRunning else { return process.cancel() }
+    if let question {
+      if ContinuousClock.now - question.since > Self.longDoubleTap { process.cancel() }
+      return
+    }
+    question = (.now, Task { [weak self] in
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { self?.question = nil }
+    })
   }
 
   /// UIKit calls this again whenever something changes that it read from the dictation.
   override func updateProperties() {
     super.updateProperties()
-    let status = Status.now(process.center, process.writer, process.delivery)
-    row.dictate.content = status.key
-    row.offer = status.offer
-    row.isRecording = process.center.isRecording
+    let status = Status.now(process.center, process.writer, process.delivery, missing: process.missing())
+    if status.recording == nil, let asked = question { asked.end.cancel(); question = nil }
+    (recording.words, recording.notice) = (process.delivery.preview, question == nil ? status.notice : "Tap ✕ again to discard")
+    (row.dictate.content, row.missing) = (status.key, status.missing)
+    if status.recording == nil { offer = status.offer }  // otherwise other keys would flash up where it was
+    if status.missing != nil { above = nil }
+    if state != nil, status.recording == nil { process.effectHasEnded(recording.effect.pace) }
+    state = status.recording
 
-    // From the first sound until the microphone is closed. It can close by itself, and the operator may look elsewhere.
+    // With the first sound, because words spoken before it would be lost.
     let isListening = process.center.listeningSince != nil
-    if isListening != wasListening { touch.impactOccurred() }
+    if isListening, !wasListening { touch.impactOccurred() }
     wasListening = isListening
 
     clock?.cancel()
-    guard case .loading = process.writer.model else { return }
+    guard status.isMoving else { return }
     clock = Task { [weak self] in  // the key says how long it takes
-      try? await Task.sleep(for: .seconds(1))
+      try? await Task.sleep(for: .seconds(0.5))
       if !Task.isCancelled { self?.setNeedsUpdateProperties() }
     }
   }

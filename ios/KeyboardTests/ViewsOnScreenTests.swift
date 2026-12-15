@@ -15,9 +15,7 @@ final class ViewsOnScreenTests {
     views.onLeave = { [weak self] in self?.timesLeft += 1 }
   }
 
-  deinit {
-    MainActor.assumeIsolated { window.isHidden = true }
-  }
+  isolated deinit { window.isHidden = true }
 
   @Test func leavesOnceWhenTheLastViewIsGone() async throws {
     let view = show()
@@ -60,13 +58,60 @@ final class ViewsOnScreenTests {
     #expect(timesLeft == 1)
   }
 
-  /// As when another app opens and takes over the keyboard's scene. The old view still has its window then.
+  /// As when the operator changes to an app whose keyboard is open already. What was spoken for the first app must not go there.
+  @Test func leavesAtOnceWhenTheNextAppShowsItsKeyboard() async throws {
+    let first = show(), next = show()
+    #expect(timesLeft == 1)
+    #expect(views.current === next)
+    try await Task.sleep(for: .seconds(0.7))
+    hide(first)
+    try await Task.sleep(for: .seconds(0.8))
+    #expect(timesLeft == 1, "the late report is about a view that nobody uses")
+    #expect(views.current === next)
+  }
+
+  @Test func theSameViewIsNoOtherApp() {
+    views.appeared(show())
+    #expect(timesLeft == 0)
+  }
+
+  /// iOS does not always report the view of the first app. It still has its window then.
   @Test func leavesAlthoughIOSForgotToReportAnOlderView() async throws {
     let forgotten = show(), newer = show()
     hide(newer)
     #expect(forgotten.view.isOnScreen && views.current == nil)
     try await Task.sleep(for: .seconds(0.8))
-    #expect(timesLeft == 1)
+    #expect(timesLeft == 2)
+  }
+
+  /// As when somebody taps a link, and the next app has no keyboard. iOS says nothing to the view. If it stayed, the app
+  /// would show it again later, and nothing that it types would arrive.
+  @Test func aViewEndsWhenItsAppGoesOutOfSight() {
+    let older = show(), newest = show()
+    report(.NSExtensionHostDidEnterBackground, of: newest)
+    #expect(timesLeft == 2)
+    #expect(views.current == nil)
+    #expect(newest.context.isCompleted && !older.context.isCompleted)
+    report(.NSExtensionHostDidEnterBackground, of: older)
+    #expect(timesLeft == 2, "nobody used that one any more")
+    #expect(older.context.isCompleted)
+  }
+
+  /// The app was never out of sight, and has kept its keyboard open.
+  @Test func aViewComesBackWithItsApp() {
+    var returned: [UIInputViewController] = []
+    views.onReturn = { returned.append($0) }
+    let first = show(), second = show()
+    report(.NSExtensionHostDidBecomeActive, of: first)
+    #expect(returned == [first])
+    views.appeared(first)
+    #expect(timesLeft == 2)
+    report(.NSExtensionHostDidBecomeActive, of: first)  // after a look at the Control Center
+    #expect(returned == [first])
+
+    views.willDisappear(second)  // somebody has put its keyboard away, and it still has its window
+    report(.NSExtensionHostDidBecomeActive, of: second)
+    #expect(returned == [first])
   }
 
   /// As when the host app ends.
@@ -84,12 +129,36 @@ final class ViewsOnScreenTests {
     views.willDisappear(forgotten)
     let next = show()
     try await Task.sleep(for: .seconds(0.8))
-    #expect(timesLeft == 0)
+    #expect(timesLeft == 1, "only when the second app came")
     #expect(views.current === next)
   }
 
-  private func show() -> UIInputViewController {
-    let controller = UIInputViewController()
+  /// Both belong to a view or a scene that is not in use any more.
+  @Test func lateReportsDoNotEndTheViewInUse() async throws {
+    let forgotten = show(), current = show()
+    views.willDisappear(forgotten)
+    NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: nil)
+    try await Task.sleep(for: .seconds(0.8))
+    #expect(timesLeft == 1, "only when the second app came")
+    #expect(views.current === current)
+  }
+
+  private final class Controller: UIInputViewController {
+    let context = Context()
+    override var extensionContext: NSExtensionContext? { context }
+  }
+
+  private final class Context: NSExtensionContext {
+    private(set) var isCompleted = false
+    override func completeRequest(returningItems items: [Any]?, completionHandler: ((Bool) -> Void)? = nil) { isCompleted = true }
+  }
+
+  private func report(_ name: Notification.Name, of controller: UIInputViewController) {
+    NotificationCenter.default.post(name: name, object: controller.extensionContext)
+  }
+
+  private func show() -> Controller {
+    let controller = Controller()
     window.addSubview(controller.view)
     views.appeared(controller)
     return controller

@@ -15,11 +15,12 @@ settings:
     "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
 packages:
   Core: {path: Core}
+  ISEmojiView: {path: Vendor/ISEmojiView}
 targets:
   YatYat:
     type: application
     platform: iOS
-    sources: [App, Look, models.json]
+    sources: [App, Look, Licenses, models.json]
     dependencies:
       - target: Keyboard
       - {package: Core, product: YatCore}
@@ -28,12 +29,14 @@ targets:
     info:
       path: App/Info.plist
       properties:
-        CFBundleDisplayName: YatYat
+        CFBundleDisplayName: Yat Yat
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SharedFolder: $(SHARED_FOLDER)
-        NSMicrophoneUsageDescription: &microphone YatYat turns what you say into text. The sound stays on this iPhone.
+        CADisableMinimumFrameDurationOnPhone: true  # otherwise at most 60 pictures a second
+        NSMicrophoneUsageDescription: &microphone Yat Yat turns what you say into text. The sound stays on this iPhone.
         NSAppTransportSecurity: {NSAllowsLocalNetworking: true}  # for the tests
+        CFBundleURLTypes: [{CFBundleURLSchemes: [yatyat]}]  # for a key of the keyboard
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -53,13 +56,15 @@ targets:
     dependencies:
       - {package: Core, product: YatCore}
       - {package: Core, product: YatEffects}
+      - {package: ISEmojiView, product: ISEmojiView}
     info:
       path: Keyboard/Info.plist
       properties:
-        CFBundleDisplayName: YatYat
+        CFBundleDisplayName: Yat Yat
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SharedFolder: $(SHARED_FOLDER)
+        CADisableMinimumFrameDurationOnPhone: true  # otherwise at most 60 pictures a second
         # WebKit refuses a keyboard that lacks this text itself, whatever the app says.
         NSMicrophoneUsageDescription: *microphone
         NSExtension:
@@ -87,6 +92,7 @@ targets:
       - target: YatYat
       - {package: Core, product: YatCore}
       - {package: Core, product: YatEffects}
+      - {package: ISEmojiView, product: ISEmojiView}
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboardtests
       GENERATE_INFOPLIST_FILE: YES

@@ -3,30 +3,33 @@ import Foundation
 /// What the operator has chosen. The app writes it, and the keyboard reads it.
 @dynamicMemberLookup
 public struct Settings: Sendable {
-  /// How high the keys are, and how large all that is there while somebody speaks.
-  public enum Size: String, CaseIterable, Codable, Sendable { case compact, regular, large }
+  /// How large the keys are, and all that is there while somebody speaks. `system` is the size of Apple's keyboard, and the
+  /// others are a part of that or more.
+  public enum Size: String, CaseIterable, Codable, Sendable { case smaller, system, larger }
+  /// Which keys there are, and how they share the row: all of them, the widest key for dictating with the others on a
+  /// second page, or all without the one for emoji.
+  public enum Layout: String, CaseIterable, Codable, Sendable { case all, pages, noEmoji }
 
   public struct Values: Encodable, Equatable, Sendable {
     /// Whether the app has the permission for the microphone. It counts for the keyboard, too.
     public var mayUseMicrophone = false
-    /// The folder of the speech model. Parakeet Ultra makes the fewest mistakes of NVIDIA's models, in German and English.
-    public var model = "ultra"
+    /// The folder of the speech model.
+    public var model = "v3"
     /// The words appear in the keyboard while somebody speaks, and go into the text field at the end. Otherwise they go
     /// there at once.
     public var showsPreview = false
     /// The microphone is open before anybody taps, for a few seconds. Otherwise a dictation starts about a second after
     /// the tap.
     public var keepsMicrophoneReady = true
-    public var size = Size.regular
+    public var size = Size.system
+    public var layout = Layout.all
     /// The ID of what moves while somebody speaks.
     public var effect = "ribbon"
     public var fillers = Cleanup.fillers
     public var collapsesRepeats = true
     public var dictionary: [Cleanup.Entry] = []
-    /// Whether the app may show the last texts.
-    public var keepsHistory = false
-    /// How the keys look. Nil for the standard. Goes with the six themes.
-    public var theme: String?
+    /// Whether the last texts stay on the iPhone, for the app to show them.
+    public var keepsHistory = true
 
     public init() {}
 
@@ -61,9 +64,9 @@ public struct Settings: Sendable {
 
 extension Settings.Values: Decodable {
   /// In the file, they have the names of Yat Yat's settings, because both shall become one project. Yat Yat does not have the
-  /// first three.
+  /// first four.
   private enum CodingKeys: String, CodingKey {
-    case mayUseMicrophone, model, keepsMicrophoneReady, dictionary, theme
+    case mayUseMicrophone, model, keepsMicrophoneReady, layout, dictionary
     case showsPreview = "live_transcription"
     case size = "overlay_size", effect = "overlay_effect"
     case fillers = "filler_words", collapsesRepeats = "collapse_repeats", keepsHistory = "keep_history"
@@ -81,11 +84,11 @@ extension Settings.Values: Decodable {
     read(.showsPreview, &showsPreview)
     read(.keepsMicrophoneReady, &keepsMicrophoneReady)
     read(.size, &size)
+    read(.layout, &layout)
     read(.effect, &effect)
     read(.fillers, &fillers)
     read(.collapsesRepeats, &collapsesRepeats)
     read(.dictionary, &dictionary)
     read(.keepsHistory, &keepsHistory)
-    read(.theme, &theme)
   }
 }

@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-model=ultra  # the one that the keyboard uses when nobody has chosen another, see Settings.swift
+model=v3  # the one that the keyboard uses when nobody has chosen another, see Settings.swift
 if [ ! -e "Models/$model/vocabulary.json" ]; then echo "The speech model is missing. script/fetch gets it." >&2; exit 1; fi
 phone=$(script/iphone)
 
@@ -47,7 +47,7 @@ cat <<END
 Installed. The signature is valid until $expires. After that, run this again.
 
 On the iPhone:
-1. Open YatYat. If iOS refuses, trust the developer first: Settings, General, VPN & Device Management.
+1. Open Yat Yat. If iOS refuses, trust the developer first: Settings, General, VPN & Device Management.
 2. Allow the microphone, then follow the steps in the app.
 3. Dictate in Notes. The first time, the speech model needs a few minutes to get ready.
 4. Run script/events on this Mac.

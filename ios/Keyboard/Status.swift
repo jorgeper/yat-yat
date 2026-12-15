@@ -1,64 +1,76 @@
 import Foundation
 import YatCore
 
-/// Nobody has loaded the speech model in the app yet.
-struct NoModel: Error {}
-
-/// What the wide key says, and what the keyboard offers beside it.
+/// What the keyboard shows.
 struct Status: Equatable {
-  var key: DictateKey.Content
-  var offer: KeyRow.Offer?
+  /// What is there instead of the keys.
+  var recording: RecordingView.State?
+  /// What nobody can dictate without. Until it is there, there are no keys either.
+  var missing: SetupBar.State?
+  /// What the operator must know before the words.
+  var notice: String?
+  /// What the wide key says.
+  var key = DictateKey.Content()
+  /// What the keyboard offers beside it.
+  var offer: String?
+  /// Time alone changes it.
+  var isMoving = false
 }
 
 @MainActor
 extension Status {
-  static func now(_ center: DictationCenter, _ writer: Writer, _ delivery: Delivery) -> Status {
+  /// After this time without the text, the operator has to know that it still comes.
+  private static let patience = 2.0
+  /// A start that takes longer needs a word. 9 of 10 take less than 1.1 s, and a word that only flashes disturbs.
+  private static let usualStart = 1.5
+
+  static func now(_ center: DictationCenter, _ writer: Writer, _ delivery: Delivery, missing: SetupBar.State?) -> Status {
     switch center.phase {
-    // Words spoken now would be lost, so this must not look like listening.
-    case .starting: Status(key: .words(title: "Starting", detail: "", symbol: "mic.fill"))
-    case .stopping where center.listeningSince == nil: Status(key: ready(writer, delivery))
-    case .listening, .stopping: Status(key: .sound(level: center.level))
-    case .interrupted: Status(key: .words(title: "Interrupted", detail: "The microphone is taken", symbol: "pause.fill"))
-    case .refused(let failure): Status(key: problem(failure))
-    case .ready: Status(key: ready(writer, delivery), offer: offer(writer, delivery))
+    case .starting:
+      let isLate = center.askedAt.map { Date.now.timeIntervalSince($0) >= usualStart } == true
+      return Status(recording: .starting, notice: isLate ? "Starting…" : nil, isMoving: !isLate)
+    case .listening:
+      return Status(recording: .listening(since: center.listeningSince ?? .now), notice: gettingReady(writer), isMoving: isLoading(writer))
+    case .interrupted: return Status(recording: .paused, notice: "Paused. Microphone in use")
+    case .ready, .stopping, .refused:  // who has stopped wants the keys back, and the text is there in a blink
+      if let missing { return Status(missing: missing, isMoving: true) }
+      if case .refused(let failure) = center.phase { return Status(key: problem(failure)) }
+      var status = ready(writer, delivery)
+      if center.phase == .ready { status.offer = delivery.offer?.text }
+      return status
     }
   }
 
-  private static func ready(_ writer: Writer, _ delivery: Delivery) -> DictateKey.Content {
-    var detail = ""
-    switch writer.model {
-    case .failed("\(NoModel())"): return problem("No speech model", "Get it in the YatYat app")
-    case .failed(let reason): return problem("Try again", reason)
-    case .loading(let start):
-      // Usually it takes a second, and after an install or an update of iOS a minute.
-      let seconds = Int(Date.now.timeIntervalSince(start))
-      if seconds > 1 { detail = "\(writer.isFinishing ? "Text follows" : "Getting ready"), \(seconds) s" }
-    case .unknown, .ready:
-      switch delivery.note {
-      case .nothingHeard: detail = "Nothing heard"
-      case .failed: detail = "No text yet, it tries again"
-      case nil: break
-      }
+  private static func ready(_ writer: Writer, _ delivery: Delivery) -> Status {
+    if case .failed = writer.model { return Status(key: .init(message: "The model did not load", detail: "Tap to try again")) }
+    if let since = writer.waitsSince {
+      let seconds = Date.now.timeIntervalSince(since)
+      return Status(key: .init(detail: seconds < patience ? "" : "Text follows, \(Int(seconds)) s"), isMoving: true)
     }
-    return .words(title: "Dictate", detail: detail, symbol: "mic.fill")
+    // Usually for half a second, and nobody needs to know. Until then, the keyboard looks twice a second what is missing.
+    if writer.model == .unknown || isLoading(writer) { return Status(isMoving: true) }
+    return switch delivery.note {
+    case .nothingHeard: Status(key: .init(message: "Nothing heard"))
+    case .failed: Status(key: .init(detail: "No text yet, trying again"))
+    case nil: Status()
+    }
   }
 
-  private static func offer(_ writer: Writer, _ delivery: Delivery) -> KeyRow.Offer? {
-    delivery.offer.map { .insert($0.text) }
+  private static func isLoading(_ writer: Writer) -> Bool { if case .loading = writer.model { true } else { false } }
+
+  /// Only for a dictation that has begun before anybody could know that it takes long this time.
+  private static func gettingReady(_ writer: Writer) -> String? {
+    guard case .loading(let start) = writer.model, Date.now.timeIntervalSince(start) >= 2 else { return nil }
+    return "Getting ready, \(Int(Date.now.timeIntervalSince(start))) s"
   }
 
-  /// The key has room for two short lines below the title. The events have all that is known.
-  private static func problem(_ title: String, _ detail: String) -> DictateKey.Content {
-    .words(title: title, detail: detail, symbol: "arrow.clockwise")
-  }
-
+  /// Two short lines, and a tap tries again. The events have all that is known.
   private static func problem(_ failure: MicrophoneFailure) -> DictateKey.Content {
     switch failure {
-    case .noFullAccess: problem("Full Access off", "Settings, Apps, YatYat, Keyboards")
-    case .notAllowed: problem("Microphone off", "Allow it in the YatYat app")
-    case .unavailable: problem("No microphone", "Lockdown Mode takes it away")
-    case .taken: problem("Microphone in use", "By a call or another app")
-    case .other: problem("Try again", "The microphone did not start")
+    case .notAllowed: .init(message: "Allow the microphone", detail: "Open Yat Yat")
+    case .unavailable: .init(message: "No microphone", detail: "Lockdown Mode is on")
+    case .taken: .init(message: "The microphone is taken", detail: "By a call or another app")
+    case .other: .init(message: "The microphone did not start", detail: "Tap to try again")
     }
   }
 }

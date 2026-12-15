@@ -171,6 +171,30 @@ struct DeliveryTests {
     #expect(controller.field.before == "Hello")
     hear(1, id, "And goodbye", "And goodbye")
     #expect(controller.field.before == "Hello", "words of a cancelled dictation appear")
+    delivery.ended(1, .dropped)
+    #expect(controller.field.before == "Hello")
+    #expect(delivery.offer == nil && delivery.note == nil)
+  }
+
+  /// ✕ can come a moment after the dictation has ended by itself. Then its text is already on the way.
+  @Test func aTextThatComesAfterACancelIsGone() async throws {
+    let id = begin(1)
+    hear(1, id, "And good", "And good")
+    delivery.cancelled(1)
+    try end(1, id, "And goodbye.")
+    try await aMoment()
+    #expect(controller.field.before == "" && delivery.offer == nil)
+  }
+
+  /// What was sent is gone, or stands in the line above.
+  @Test func aCancelTakesOnlyTheWordsInThisLine() {
+    let id = begin(1)
+    hear(1, id, "Hi Ann", "Hi Ann", "Hi Ann")
+    controller.field.before += "\n"
+    hear(1, id, "Hi Ann, how are", "Hi Ann, how are")
+    #expect(controller.field.before == "Hi Ann\nhow are")
+    delivery.cancelled(1)
+    #expect(controller.field.before == "Hi Ann\n")
   }
 
   /// iOS drops an edit without an error while it takes the keyboard away.
@@ -274,7 +298,7 @@ struct DeliveryTests {
     #expect(controller.field.before == "New words.")
   }
 
-  @Test func saysWhenThereIsNoText() throws {
+  @Test func saysWhenThereIsNoText() async throws {
     let id = begin(1)
     hear(1, id, "Hm", "Hm")
     delivery.ended(1, .nothingHeard)
@@ -292,29 +316,203 @@ struct DeliveryTests {
     #expect(delivery.note == .failed("CancellationError()"))
     try end(0, UUID(), "It was read after all.")
     #expect(delivery.note == nil)
+    _ = begin(4)
+    delivery.ended(4, .nothingHeard)
+    try await Task.sleep(for: .seconds(1.4))
+    #expect(delivery.note == nil, "it stays for ever")
     delivery.ended(0, .failed(CancellationError()))
     delivery.left()
     #expect(delivery.note == nil)
   }
 
+  // MARK: With a preview
+
+  @Test func aPreviewKeepsTheGuessesOutOfTheField() async throws {
+    controller.field.before = "Hello"
+    let id = begin(1, showsPreview: true)
+    #expect(delivery.preview?.isEmpty == true)
+    hear(1, id, "And good", "And good buy", "And good buy")
+    #expect(delivery.preview?.settled == "And good")
+    #expect(delivery.preview?.open == "buy")
+    #expect(controller.field.before == "Hello")
+    #expect(!delivery.wasSent(1))
+    try end(1, id, "And goodbye.")
+    #expect(controller.field.before == "Hello and goodbye.")
+    try await aMoment()
+    #expect(journal.waiting().isEmpty)
+    _ = begin(2)
+    #expect(delivery.preview == nil, "the words of the last dictation stand beside the next one")
+  }
+
+  /// The text needs a moment, and the operator looks at the field already.
+  @Test func aStopTypesWhatThePreviewShows() async throws {
+    controller.field.before = "Hello"
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "And good", "And good buy", "And good buy")
+    delivery.stopped(1)
+    #expect(controller.field.before == "Hello and good buy")
+    hear(1, id, "And goodbye", "And goodbye")  // from a read that had begun before
+    try end(1, id, "And goodbye.")
+    #expect(controller.field.before == "Hello and goodbye.")
+    try await aMoment()
+    #expect(journal.waiting().isEmpty)
+  }
+
+  /// iOS can end the keyboard before the text is there. The next one completes it.
+  @Test func whatAStopHasTypedIsCompletedLater() throws {
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "See you", "See you")
+    delivery.stopped(1)
+    #expect(controller.field.before == "See you")
+    let next = Delivery(events: Events(process: "test", in: folder), journal: journal) { [controller] in controller }
+    try store("See you tomorrow.", id)
+    next.refresh()
+    #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  /// Thrown away, and then an impatient tap.
+  @Test func aStopTypesNothingThatWasCancelled() {
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "See you", "See you")
+    delivery.cancelled(1)
+    delivery.stopped(1)
+    #expect(controller.field.before == "")
+  }
+
+  @Test func aStopWithoutWordsTypesNothing() throws {
+    let id = begin(1, showsPreview: true)
+    delivery.stopped(1)
+    #expect(controller.field.before == "")
+    try end(1, id, "Yes.")
+    #expect(controller.field.before == "Yes.")
+  }
+
+  /// None of the words stands in the first field, so nothing is torn apart.
+  @Test func aPreviewedTextGoesWhereTheCursorIs() throws {
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "My name is", "My name is")
+    controller.field.number = UUID()
+    controller.field.before = "Dear Ann,"
+    try end(1, id, "My name is Lee.")
+    #expect(controller.field.before == "Dear Ann, my name is Lee.")
+    #expect(delivery.offer == nil)
+  }
+
+  @Test(arguments: [true, false])
+  func aPreviewedTextWaitsWhenTheOperatorHasLeft(isSameField: Bool) async throws {
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "See you", "See you")
+    delivery.left()
+    if !isSameField { controller.field.number = UUID() }
+    try end(1, id, "See you tomorrow.")
+    delivery.refresh()
+    #expect(controller.field.before == "", "nobody knows whether it belongs here")
+    #expect(delivery.offer?.text == "See you tomorrow.")
+    delivery.insert()
+    #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  @Test func aCancelledPreviewLeavesTheFieldAlone() {
+    controller.field.before = "Hello"
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "And good", "And good")
+    delivery.cancelled(1)
+    delivery.ended(1, .dropped)
+    #expect(controller.field.before == "Hello")
+  }
+
+  /// The text of the first can come while somebody speaks already again.
+  @Test func thePreviewBelongsToTheNewestDictation() throws {
+    let first = begin(1, showsPreview: true)
+    hear(1, first, "First", "First")
+    let second = begin(2, showsPreview: true)
+    hear(1, first, "First things", "First things")
+    #expect(delivery.preview?.isEmpty == true)
+    hear(2, second, "Second", "Second")
+    #expect(delivery.preview?.open == "Second")
+    try end(1, first, "First.")
+    #expect(delivery.preview?.open == "Second")
+    try end(2, second, "Second.")
+    #expect(controller.field.before == "First. Second.")
+  }
+
+  // MARK: While iOS swaps the field
+
   /// iOS does that on another thread, and who reads the field meanwhile can end the keyboard.
-  @Test func waitsWhileIOSSwapsTheField() {
+  @Test func nobodyTouchesTheFieldMeanwhile() throws {
     let id = begin(1)
     hear(1, id, "See you", "See you")
-    (delivery.isFieldChanging, controller.field.reads) = (true, 0)
+    delivery.fieldWillChange(of: controller)
+    controller.uses = 0
     hear(1, id, "See you soon", "See you soon")
-    delivery.refresh()
     #expect(!delivery.wasSent(1))
-    #expect(controller.field.reads == 0)
-    delivery.isFieldChanging = false
-    hear(1, id, "See you soon", "See you soon")
-    #expect(controller.field.before == "See you soon")
+    delivery.stopped(1)
+    try end(1, id, "See you tomorrow.")
+    let next = begin(2)
+    hear(2, next, "And then", "And then")
+    delivery.cancelled(2)
+    delivery.ended(2, .dropped)
+    delivery.refresh()
+    delivery.insert()
+    #expect(controller.uses == 0)
+    #expect(journal.waiting().map(\.isClaimed) == [false], "if iOS ends the keyboard now, the text is lost")
+    delivery.fieldDidChange(of: controller)
+    #expect(controller.field.before == "See you tomorrow.")
+    #expect(delivery.offer == nil, "a tap would insert the text twice")
+  }
+
+  @Test func theDictationGoesOnAfterwards() {
+    delivery.fieldWillChange(of: controller)
+    let id = begin(1)
+    delivery.fieldDidChange(of: controller)
+    hear(1, id, "See you", "See you")
+    #expect(controller.field.before == "See you")
+  }
+
+  /// The operator is back, and nobody speaks.
+  @Test func aTextThatWaitsDoesNotTouchItEither() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    controller.isShown = false
+    delivery.left()
+    try end(1, id, "See you tomorrow.")
+    controller.isShown = true
+    delivery.fieldWillChange(of: controller)
+    controller.uses = 0
+    delivery.refresh()
+    #expect(controller.uses == 0 && delivery.offer?.id == id)
+    delivery.fieldDidChange(of: controller)
+    delivery.refresh()
+    #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  /// iOS promises that it says when it is done. Nothing may wait for that for good.
+  @Test func goesOnWhenIOSForgetsToSayThatItIsDone() async throws {
+    let id = begin(1)
+    delivery.fieldWillChange(of: controller)
+    try end(1, id, "Yes.")
+    #expect(controller.field.before == "")
+    try await Task.sleep(for: .seconds(1.3))
+    #expect(controller.field.before == "Yes.")
+    #expect(!delivery.isFieldChanging)
+  }
+
+  /// iOS can tell an older view about its field while a newer one is in use.
+  @Test func waitsForTheFieldsOfAllViews() {
+    let (older, id) = (FakeController(), begin(1))
+    for controller in [older, controller] { delivery.fieldWillChange(of: controller) }
+    delivery.fieldDidChange(of: older)
+    hear(1, id, "Yes", "Yes")
+    #expect(controller.field.before == "")
+    delivery.fieldDidChange(of: controller)
+    hear(1, id, "Yes", "Yes")
+    #expect(controller.field.before == "Yes")
   }
 
   // MARK: Helpers
 
-  private func begin(_ number: Int) -> UUID {
-    delivery.began(number)
+  private func begin(_ number: Int, showsPreview: Bool = false) -> UUID {
+    delivery.began(number, showsPreview: showsPreview)
     let id = UUID()
     try? journal.append([0], to: id)
     return id
@@ -340,12 +538,16 @@ struct DeliveryTests {
 private final class FakeController: UIInputViewController {
   let field = FakeField()
   var isShown = true
-  override var textDocumentProxy: any UITextDocumentProxy { field }
+  /// How often somebody has asked for the field.
+  var uses = 0
+  override var textDocumentProxy: any UITextDocumentProxy {
+    uses += 1
+    return field
+  }
 }
 
 final class FakeField: NSObject, UITextDocumentProxy {
   nonisolated(unsafe) var number: UUID? = UUID()
-  var reads = 0
   var before = "", after = ""
   var selected: String?
   /// As while iOS takes the keyboard away.
@@ -358,10 +560,7 @@ final class FakeField: NSObject, UITextDocumentProxy {
   }
   func deleteBackward() { if !isDeaf { before.removeLast() } }
   var hasText: Bool { !(before + after).isEmpty }
-  var documentContextBeforeInput: String? {
-    reads += 1
-    return before
-  }
+  var documentContextBeforeInput: String? { before }
   var documentContextAfterInput: String? { after }
   var selectedText: String? { selected }
   var documentInputMode: UITextInputMode? { nil }

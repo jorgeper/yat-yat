@@ -3,7 +3,8 @@ import Testing
 @testable import YatCore
 
 /// Every test of Yat Yat, with its words and under its names: 24 from cleanup.rs, I2 from validate-stt.mjs, and what
-/// fillers.test.ts and dictionary-ui.test.tsx say about the lists. They run with Yat Yat's own standard lists.
+/// fillers.test.ts and dictionary-ui.test.tsx say about the lists. They run with Yat Yat's own standard lists. Only
+/// `r4_unicode_safe` has "uh" in the place of "um", because here, "um" stays between German words.
 struct CleanupAsInYatYatTests {
   static let fillers = ["uh", "um", "uhm", "umm", "uhh", "hmm", "hm", "mm", "mmm", "mhm", "er", "erm", "ah", "eh"]
   static let standard = Cleanup(fillers: fillers, stutters: nil)
@@ -80,8 +81,8 @@ struct CleanupAsInYatYatTests {
   }
 
   @Test func r4_unicode_safe() {
-    #expect(c("café um münchen") == "café münchen")
-    #expect(c("um über alles") == "Über alles")
+    #expect(c("café uh münchen") == "café münchen")
+    #expect(c("uh über alles") == "Über alles")
   }
 
   // R12: the personal dictionary

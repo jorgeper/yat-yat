@@ -26,7 +26,6 @@ public enum MicrophoneEvent: Equatable, Sendable {
 }
 
 public enum MicrophoneFailure: Equatable, Sendable {
-  case noFullAccess
   /// The operator has not allowed the microphone in the app.
   case notAllowed
   /// This system offers no way to record, as in Lockdown Mode.

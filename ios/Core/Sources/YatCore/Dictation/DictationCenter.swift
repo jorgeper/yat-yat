@@ -29,8 +29,6 @@ public final class DictationCenter {
   }
 
   public private(set) var phase = Phase.ready
-  /// How loud it is now, from 0 to 1 as a person hears it. Goes with the old keys.
-  public private(set) var level = 0.0
   /// When the operator has tapped for the running dictation, or for the last one.
   public private(set) var askedAt: Date?
   /// When the first sound of the running dictation arrived.
@@ -144,7 +142,6 @@ public final class DictationCenter {
     if loudest > 0.02 { lastVoice = .now }
     self.summary = summary
     if phase == .starting || phase == .interrupted { phase = .listening }
-    level = Self.loudness(samples)
     onSound(samples, rate)
   }
 
@@ -173,7 +170,6 @@ public final class DictationCenter {
       stop(because: "longest dictation")
     } else if silence > limits.quiet {
       phase = .interrupted
-      level = 0
     }
   }
 
@@ -183,15 +179,7 @@ public final class DictationCenter {
     watch = nil
     summary = nil
     listeningSince = nil
-    level = 0
     self.phase = phase
-  }
-
-  /// From silence at -60 dB to loud speech at -10 dB.
-  static func loudness(_ samples: [Float]) -> Double {
-    let power = samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count)
-    let decibels = 10 * log10(Double(max(power, 1e-10)))
-    return min(1, max(0, (decibels + 60) / 50))
   }
 
   private func log(_ event: String, _ values: [String: Events.Value] = [:]) {

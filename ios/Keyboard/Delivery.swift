@@ -1,7 +1,8 @@
 import UIKit
 import YatCore
 
-/// Brings dictated words into the text field: guesses while the operator speaks, and the right text at the end.
+/// Brings dictated words into the text field: the right text at the end, and until then guesses. Those go into the
+/// field, too, or into a preview in the keyboard.
 ///
 /// When the operator has left before that, the text waits in the journal. Back in the same place it completes itself.
 /// Anywhere else, only the operator knows whether it belongs there.
@@ -20,6 +21,8 @@ final class Delivery {
 
   /// What the operator should know about the last dictation.
   private(set) var note: Note?
+  /// The words of the newest dictation. Nil when they go straight into the field.
+  private(set) var preview: LiveWords?
   /// The oldest text with words that stand in no field.
   private(set) var offer: Offer?
 
@@ -33,6 +36,10 @@ final class Delivery {
     /// Where its newest words went, or where it began.
     var place: Place?
     var typing = Typing()
+    /// In the journal, once there are words.
+    var id: UUID?
+    /// Its words do not stand in the field yet.
+    var isPreviewed = false
     var isCancelled = false
   }
 
@@ -45,9 +52,12 @@ final class Delivery {
   static let arrival = Duration.milliseconds(100)
   /// Goes up whenever the operator leaves the keyboard.
   @ObservationIgnored private var visit = 0
-  /// iOS is swapping what it knows of the text field, on another thread. Who reads it meanwhile can end the keyboard. So
-  /// whatever comes again by itself waits for the next time.
-  @ObservationIgnored var isFieldChanging = false
+  /// The keyboard views whose text field iOS is swapping at this moment, and since when.
+  @ObservationIgnored private var changing: [ObjectIdentifier: ContinuousClock.Instant] = [:]
+  /// What has to read the field, and waits for the end of that.
+  @ObservationIgnored private var late: [() -> Void] = []
+  /// How often iOS has swapped it since the last text, and how long that took at most.
+  @ObservationIgnored private var swaps = (count: 0, longest: Duration.zero)
 
   /// `controller` is the keyboard view in use, or nil.
   init(events: Events, journal: Journal, controller: @escaping () -> UIInputViewController?) {
@@ -56,15 +66,52 @@ final class Delivery {
     self.controller = controller
   }
 
+  // MARK: When the field can be read
+
+  /// iOS swaps all that it knows of the text field, on another thread. Who reads it meanwhile can end the keyboard: on an
+  /// iPhone Duo, that happened twice within six minutes.
+  var isFieldChanging: Bool { !changing.isEmpty }
+
+  func fieldWillChange(of controller: UIInputViewController) {
+    let id = ObjectIdentifier(controller), start = ContinuousClock.now
+    guard changing[id] == nil else { return }
+    changing[id] = start
+    Task {  // iOS promises an end, but a dictation must not wait for it for good
+      try? await Task.sleep(for: .seconds(1))
+      if changing[id] == start { fieldDidChange(of: id) }
+    }
+  }
+
+  func fieldDidChange(of controller: UIInputViewController) { fieldDidChange(of: ObjectIdentifier(controller)) }
+
+  private func fieldDidChange(of id: ObjectIdentifier) {
+    guard let start = changing.removeValue(forKey: id) else { return }
+    swaps = (swaps.count + 1, max(swaps.longest, ContinuousClock.now - start))
+    guard !isFieldChanging else { return }
+    let actions = late
+    late = []
+    for action in actions { action() }
+  }
+
+  /// Now, or as soon as iOS is done with the field. All of it stays in its order.
+  func whenReadable(_ action: @escaping () -> Void) { if isFieldChanging { late.append(action) } else { action() } }
+
   // MARK: One dictation
 
-  func began(_ number: Int) {
-    dictations[number] = Dictation(place: here)
+  func began(_ number: Int, showsPreview: Bool) {
+    dictations[number] = Dictation(isPreviewed: showsPreview)
+    preview = showsPreview ? LiveWords() : nil
     note = nil
+    whenReadable { [self] in dictations[number]?.place = here }
   }
 
   /// The newest guess goes to the cursor, wherever that is now.
   func heard(_ number: Int, _ id: UUID, _ words: String) {
+    if dictations[number]?.isPreviewed == true {
+      dictations[number]?.id = id
+      if number == dictations.keys.max() { preview?.guess(words) }
+      return
+    }
     guard !isFieldChanging, let here, let field, var dictation = dictations[number], !dictation.isCancelled,
       dictation.place?.visit == here.visit
     else { return }
@@ -76,18 +123,39 @@ final class Delivery {
     apply(edit)
   }
 
-  /// The operator does not want the words. They leave the field at once.
-  func cancelled(_ number: Int) {
-    guard var dictation = dictations[number] else { return }
-    if dictation.place == here, let field { apply(dictation.typing.takeBack(from: field)) }
-    dictation.isCancelled = true
+  /// The operator is done. What the preview shows goes into the field at once, and the whole text completes it in a moment.
+  func stopped(_ number: Int) {
+    guard !isFieldChanging, let here, let field, let preview, !preview.isEmpty, number == dictations.keys.max(),
+      var dictation = dictations[number], let id = dictation.id, dictation.isPreviewed, !dictation.isCancelled,
+      dictation.place?.visit == here.visit
+    else { return }
+    let edit = dictation.typing.finish("\(preview.settled) \(preview.open)", in: field)
+    (dictation.isPreviewed, dictation.place) = (false, here)
     dictations[number] = dictation
+    journal.note(dictation.typing, of: id)
+    apply(edit)
   }
 
-  func ended(_ number: Int, _ outcome: Writer.Outcome) {
+  /// The operator does not want the words. They leave the field at once.
+  func cancelled(_ number: Int) {
+    dictations[number]?.isCancelled = true
+    whenReadable { [self] in
+      guard var dictation = dictations[number], dictation.place == here, let field else { return }
+      let edit = dictation.typing.takeBack(from: field)
+      dictations[number] = dictation
+      apply(edit)
+    }
+  }
+
+  func ended(_ number: Int, _ outcome: Writer.Outcome) { whenReadable { [self] in end(number, outcome) } }
+
+  private func end(_ number: Int, _ outcome: Writer.Outcome) {
     var dictation = dictations.removeValue(forKey: number)
-    let isHere = dictation?.place != nil && dictation?.place == here
+    // After a preview, no field has any of the words yet. So they belong where the cursor is now.
+    let isHere = here != nil && (dictation?.isPreviewed == true ? dictation?.place?.visit == visit : dictation?.place == here)
     switch outcome {
+    case .text(let id, _) where dictation?.isCancelled == true:
+      journal.finish(id)  // ✕ came a moment after the dictation had ended by itself
     case .text(let id, let text):
       note = nil  // perhaps it is the text that could not be read before
       // The journal does not know yet what was sent since the last guess, or was taken back.
@@ -95,17 +163,28 @@ final class Delivery {
       let isInserted = isHere && journal.claim(id)
       events.log(isInserted ? "text.inserted" : "text.waits", [
         "recording": .number(Double(number)), "field_known": .flag(dictation?.place?.field != nil),
+        "field_swaps": .number(Double(swaps.count)), "longest_swap_ms": .number((swaps.longest / .milliseconds(1)).rounded()),
       ])
+      swaps = (0, .zero)
       if isInserted { return complete(id, text, dictation?.typing ?? Typing()) }
     case .nothingHeard:
       if isHere, let field, let edit = dictation?.typing.takeBack(from: field) { apply(edit) }
-      if dictation?.place?.visit == visit { note = .nothingHeard }
+      if dictation?.place?.visit == visit { showNothingHeard() }
     case .dropped:
       break
     case .failed(let error):
       note = .failed("\(error)")
     }
     refresh()
+  }
+
+  /// As long as on the Mac.
+  private func showNothingHeard() {
+    note = .nothingHeard
+    Task {
+      try? await Task.sleep(for: .seconds(1.2))
+      if note == .nothingHeard { note = nil }
+    }
   }
 
   /// Whether the app has sent the words of this dictation. Another field that is empty is only another place.
@@ -116,7 +195,7 @@ final class Delivery {
 
   func left() {
     visit += 1
-    note = nil  // the next app has nothing to do with it
+    (note, preview) = (nil, nil)  // the next app has nothing to do with it
   }
 
   /// iOS drops an edit without an error while it takes the keyboard away. So the text counts as inserted only when the
@@ -156,7 +235,9 @@ final class Delivery {
   }
 
   /// The text on offer belongs here.
-  func insert() {
+  func insert() { whenReadable { [self] in insertOffer() } }
+
+  private func insertOffer() {
     guard controller() != nil, let offered = offer else { return }
     refresh()
     guard offer == offered else { return }  // another keyboard was quicker, and now the operator can see that

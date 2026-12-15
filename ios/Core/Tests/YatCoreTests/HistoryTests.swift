@@ -9,7 +9,6 @@ struct HistoryTests {
 
   init() {
     (keyboard, app) = (History(SharedFolder(url: place)), History(SharedFolder(url: place)))
-    Settings(SharedFolder(url: place)).keepsHistory = true
   }
 
   private func entry(_ number: Int) -> History.Entry {

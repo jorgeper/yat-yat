@@ -15,7 +15,7 @@ public struct SharedFolder: Sendable {
 
   /// A folder inside, created when missing. Nothing in it goes into a backup: it can hold spoken words.
   ///
-  /// An error can be temporary: iOS may grant Full Access a moment after the keyboard has started. So ask again later.
+  /// An error need not last, so whoever needs the folder asks again later.
   public func folder(_ name: String) throws -> URL {
     guard let url = locate() else { throw CocoaError(.fileNoSuchFile) }
     var folder = url.appending(path: name, directoryHint: .isDirectory)

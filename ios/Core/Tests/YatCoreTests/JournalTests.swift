@@ -326,8 +326,8 @@ struct JournalTests {
     }
   }
 
-  /// In the first moments, iOS can deny Full Access that is on.
-  @Test func worksAsSoonAsIOSGrantsAccess() throws {
+  /// Whatever keeps the keyboard from its folder can pass.
+  @Test func worksAsSoonAsTheFolderCanBeUsed() throws {
     let url = URL.temporaryDirectory.appending(path: UUID().uuidString)
     let journal = Journal(SharedFolder(url: url))
     try Data().write(to: url)  // a file where the folder should be

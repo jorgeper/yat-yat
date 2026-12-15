@@ -107,7 +107,7 @@ struct ModelDownloadTests {
   @Test func theRealList() throws {
     let root = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..")
     let models = try SpeechModel.all(in: root.appending(path: "models.json"))
-    #expect(models.first?.id == "ultra", "the default comes first")
+    #expect(models.first?.id == "v3", "the default comes first")
     for model in models {
       #expect(model.source.absoluteString.hasSuffix("/"), "the last part would be replaced")
       #expect((600_000_000...640_000_000).contains(model.bytes))

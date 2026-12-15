@@ -20,6 +20,8 @@ final class WebMicrophone: NSObject, Microphone {
     static let firstSoundOverBluetooth = Duration.seconds(8)
     static let closing = Duration.seconds(2)
     static let signOfLife = Duration.seconds(1)
+    /// So many seconds an open microphone waits for a tap. iOS shows its orange dot meanwhile.
+    static let readiness = 10
   }
 
   enum Page { case loading, waking, ready }
@@ -42,12 +44,17 @@ final class WebMicrophone: NSObject, Microphone {
   private let events: Events
   private let source: String
   private let obstacle: @MainActor () async -> MicrophoneFailure?
+  /// Whether the microphone may be open while nobody dictates. Asked whenever the keyboard appears, and at each tap.
+  var mayBeReady: @MainActor () -> Bool = { false }
 
   private weak var host: UIView?
   private var web: WKWebView?
   /// What `web` is doing. Nil without one.
-  private(set) var page: Page?
+  private(set) var page: Page? { didSet { if page != .ready { waitingForPageSince = .now } } }
+  private var waitingForPageSince = ContinuousClock.now
   private var canRecord = true
+  /// Whether the page holds an open microphone that nobody uses.
+  private var hasSpare = false
   private var recording: Recording?
   private var deadline: Task<Void, Never>?
   private var signsOfLife: Task<Void, Never>?
@@ -101,6 +108,8 @@ final class WebMicrophone: NSObject, Microphone {
 
   private func replacePage(because reason: String) {
     events.log("web.replaced", ["reason": .text(reason)])
+    for task in [deadline, signsOfLife] { task?.cancel() }
+    hasSpare = false
     web?.configuration.userContentController.removeAllScriptMessageHandlers()
     web?.removeFromSuperview()
     web = nil
@@ -109,6 +118,22 @@ final class WebMicrophone: NSObject, Microphone {
   }
 
   private func run(_ script: String) { web?.evaluateJavaScript(script + "; null") }
+
+  /// Opening takes up to two seconds. Who has to wait for that after the tap loses words.
+  private func prepare() {
+    Task {
+      guard mayWait, await obstacle() == nil, page == .ready, canRecord, host?.isOnScreen == true else { return }
+      run("prepare(\(Timing.readiness))")
+      sendSignsOfLife()
+    }
+  }
+
+  /// Wireless headphones would change their sound whenever the keyboard appears, so with them the microphone is open only
+  /// for a dictation.
+  private var mayWait: Bool { mayBeReady() && !usesBluetooth }
+
+  /// Call this when the keyboard has gone.
+  func rest() { run("rest()") }
 
   // MARK: Recording
 
@@ -140,7 +165,8 @@ final class WebMicrophone: NSObject, Microphone {
     guard page == .ready else { return waitForPage() }
     guard canRecord else { return finish(.failed(.unavailable)) }
     self.recording?.stage = .asked
-    run("startRecording(\(recording.number))")
+    // Asked now, because at the end our own recording hides what was playing. An open microphone has passed this already.
+    run("startRecording(\(recording.number), \(hasSpare || mayWait ? Timing.readiness : 0))")
     sendSignsOfLife()
     after(usesBluetooth ? Timing.firstSoundOverBluetooth : Timing.firstSound) { [weak self] in
       if self?.recording?.hasSound == false { self?.tryAgain(because: "no sound in time") }
@@ -172,8 +198,8 @@ final class WebMicrophone: NSObject, Microphone {
   private func finish(_ event: MicrophoneEvent) {
     guard let recording else { return }
     self.recording = nil
-    deadline?.cancel()
-    signsOfLife?.cancel()
+    if page == .ready { deadline?.cancel() }  // otherwise it is the page that must not hang
+    if !hasSpare { signsOfLife?.cancel() }
     onEvent?(recording.number, event)
   }
 
@@ -210,17 +236,26 @@ final class WebMicrophone: NSObject, Microphone {
     guard message.webView === web, let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
     if type == "ready" {
       guard page != .ready else { return }
+      events.log("web.ready", ["ms": .number(((ContinuousClock.now - waitingForPageSince) / .milliseconds(1)).rounded())])
       page = .ready
       canRecord = body["canRecord"] as? Bool ?? false
       deadline?.cancel()
-      return openWhenReady()
+      openWhenReady()
+      return prepare()
+    }
+    if type == "prepared" { return events.log("web.prepared", ["ms": .number(body["ms"] as? Double ?? 0)]) }
+    if type == "spare" {
+      hasSpare = body["isThere"] as? Bool ?? false
+      if !hasSpare, recording == nil { signsOfLife?.cancel() }
+      return
     }
     guard let number = recording?.number, body["n"] as? Int == number else { return }
     let reason = body["reason"] as? String ?? ""
     switch type {
     case "opened":
-      let steps = (body["steps"] as? [String: Double] ?? [:]).mapValues { Events.Value.number($0) }
-      events.log("web.opened", steps)
+      var values: [String: Events.Value] = ["ms": .number(body["ms"] as? Double ?? 0), "was_prepared": .flag(body["wasPrepared"] as? Bool ?? false)]
+      values["trouble"] = (body["trouble"] as? String).map { .text($0) }
+      events.log("web.opened", values)
       onEvent?(number, .opened(isWireless: usesBluetooth))
     case "sound":
       guard let rate = body["rate"] as? Double, let samples = Self.decode(body["samples"]) else { return }
@@ -229,6 +264,8 @@ final class WebMicrophone: NSObject, Microphone {
     case "screen":
       events.log("web.screen", ["stays_on": .flag(body["staysOn"] as? Bool ?? false), "reason": .text(reason)])
     case "closed":
+      let counts = ["blocks", "empty", "missing"].compactMap { name in (body[name] as? Double).map { (name, Events.Value.number($0)) } }
+      events.log("web.closed", Dictionary(uniqueKeysWithValues: counts))
       finish(.closed(reason: reason))
     case "failed":
       switch reason {

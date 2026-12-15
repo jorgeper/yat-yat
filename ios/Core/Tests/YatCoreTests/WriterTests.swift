@@ -407,7 +407,6 @@ final class WriterTests {
 
   @Test func aDictationOfNothingButFillersIsNothing() async throws {
     writer.choices.fillers = ["w1", "w2"]
-    Settings(folder).keepsHistory = true
     writer.load("ultra") { FakeReader() }
     try await until { writer.model == .ready }  // so there is a guess before the text
     say(words: 2, as: 1)

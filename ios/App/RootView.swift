@@ -1,61 +1,33 @@
 import SwiftUI
 import YatCore
 
-/// The welcome, as long as something has to be allowed. After that, the app itself.
+/// The pages. The setup lies on them until it was finished once. It is a screen of its own, because an iPhone Duo puts the
+/// icons and the clock elsewhere for it, and everything on the pages would jump if both were on one screen.
 struct RootView: View {
   let setup: Setup
   let models: ModelStore
-  let settings: Settings
-  @State private var isWelcome: Bool
-
-  init(setup: Setup, models: ModelStore, settings: Settings) {
-    (self.setup, self.models, self.settings) = (setup, models, settings)
-    _isWelcome = State(initialValue: !setup.isComplete)
-  }
-
-  var body: some View {
-    ZStack {
-      if isWelcome {
-        WelcomeView(setup: setup, models: models) { isWelcome = false }
-      } else {
-        MainView(setup: setup, models: models, settings: settings)
-      }
-    }
-    .animation(.smooth, value: isWelcome)
-    .task {
-      while !Task.isCancelled {  // all of this can change in Settings, or in the keyboard
-        setup.refresh()
-        models.refresh()
-        try? await Task.sleep(for: .seconds(1))
-      }
-    }
-  }
-}
-
-/// On the iPhone Duo, iOS makes a column of icons beside the content out of the same code.
-struct MainView: View {
-  let setup: Setup
-  let models: ModelStore
-  let settings: Settings
-  @State private var showsSetup = false
+  let choices: Choices
+  let history: History
+  @Environment(\.scenePhase) private var phase
+  /// The screen of the setup that was open last. It can still be seen while it goes away.
+  @State private var screen = SetupScreen.list
+  /// The first picture of the app is already the setup, and nobody sees the pages below it.
+  @State private var isStarting = true
 
   var body: some View {
-    TabView {
-      Tab("Model", systemImage: "waveform") { page("Model") { ModelsView(store: models) } }
-      Tab("Themes", systemImage: "paintpalette") { page("Themes") { ThemesView(settings: settings) } }
+    MainView(
+      models: models, choices: choices, history: history, missing: setup.missing, fixSetup: setup.open, rerunSetup: setup.startAgain,
+      endSetup: { if setup.screen == .tryIt { setup.finish() } }
+    )
+    .opacity(isStarting && setup.screen != nil ? 0 : 1)
+    .background { Color.page.ignoresSafeArea() }
+    .fullScreenCover(isPresented: Binding { setup.screen != nil } set: { _ in }) {
+      SetupView(setup: setup, models: models, screen: screen).onAppear { isStarting = false }
     }
-    .sheet(isPresented: $showsSetup) { SetupSheet(setup: setup) }
-  }
-
-  private func page(_ title: LocalizedStringKey, @ViewBuilder content: () -> some View) -> some View {
-    NavigationStack {
-      content()
-        .navigationTitle(title)
-        .toolbar {
-          ToolbarItem(placement: .topBarTrailing) {
-            Button("Setup", systemImage: "gearshape") { showsSetup = true }
-          }
-        }
-    }
+    .transaction { if isStarting { $0.disablesAnimations = true } }
+    .onChange(of: setup.screen, initial: true) { if let new = $1 { screen = new } else { isStarting = false } }
+    // In the dark, iOS ends a download, and it takes the keyboard away that gets a model ready.
+    .onChange(of: models.isLoading || setup.isGettingReady) { UIApplication.shared.isIdleTimerDisabled = $1 }
+    .onChange(of: phase) { if $1 == .background { models.goOnInBackground() } }
   }
 }
