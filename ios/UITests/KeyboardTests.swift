@@ -27,7 +27,7 @@ final class KeyboardTests: KeyboardTestCase {
       XCTAssertEqual(keyboard.frame.maxY, bottom, accuracy: 0.5, "the key that stops moves away from the thumb")
       XCTAssertEqual(messages.staticTexts["preview"].exists, showsPreview)
 
-      messages.buttons["cancel"].tap()
+      try cancelDictation(in: messages)
       XCTAssertTrue(messages.buttons["dictate"].appears(within: 5), "the keys do not come back")
       XCTAssertEqual(keys(of: keyboard), all)
     }
@@ -73,7 +73,7 @@ final class KeyboardTests: KeyboardTestCase {
     XCTAssertFalse((field.value as? String ?? "").contains("\n"), "a swipe is a tap, too")
 
     try startDictation(in: messages)
-    messages.buttons["cancel"].tap()
+    try cancelDictation(in: messages)
     XCTAssertTrue(messages.buttons["dictate"].appears(within: 5), "the keys do not come back")
     expect(first)
 
@@ -276,13 +276,14 @@ final class KeyboardTests: KeyboardTestCase {
     XCTAssertLessThanOrEqual(views.max() ?? 0, 2, "old views still have their keys: \(views)")
   }
 
-  /// At first iOS fills its caches. After that, the memory stayed the same for 300 openings.
+  /// At first iOS fills its caches, which took about 20 to 34 openings in the runs seen. After that, the memory
+  /// stayed the same for 300 openings. A leak goes on growing until the end.
   func testManyOpeningsNeedNoMoreMemory() throws {
     try XCTSkipUnless(isDuo, "once is enough, and script/test has the time for it on the iPhone Duo")
     let used = try openAgain(60).filter { $0.event == "keyboard.hidden" }.compactMap(\.used_mb)
     XCTAssertEqual(used.count, 60)
-    let (middle, end) = (used[20..<30].sorted()[5], used[50..<60].sorted()[5])
-    XCTAssertLessThan(end, middle + 2, "\(used)")
+    let (before, end) = (used[40..<50].sorted()[5], used[50..<60].sorted()[5])
+    XCTAssertLessThan(end, before + 0.7, "\(used)")
   }
 
   /// Changes to Apple's keyboard and back. Returns what ours has written meanwhile.

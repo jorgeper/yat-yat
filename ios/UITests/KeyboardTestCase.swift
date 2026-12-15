@@ -123,6 +123,24 @@ class KeyboardTestCase: XCTestCase {
     XCTAssertTrue(host.buttons["stop"].appears(within: 2), "nobody can stop it")
   }
 
+  /// Taps ✕ and waits until the keyboard has ended the dictation for that tap. ✕ comes when the keys turn, which a
+  /// busy Mac can delay. For 0.35 s after that, the keyboard takes no tap, so that the second tap of a quick finger
+  /// does not end at once what the first has begun.
+  func cancelDictation(in host: XCUIApplication) throws {
+    let before = try events()
+    let cancel = host.buttons["cancel"]
+    XCTAssertTrue(cancel.appears(within: 5), "nobody can cancel the dictation")
+    Thread.sleep(forTimeInterval: 0.4)
+    cancel.tap()
+    var stop: Event?
+    let ended = wait(upTo: 5) {
+      stop = try? events().dropFirst(before.count).first { $0.event == "mic.stop" }
+      return stop != nil
+    }
+    XCTAssertTrue(ended, "the keyboard has not taken the tap on ✕")
+    XCTAssertEqual(stop?.reason, "cancelled")
+  }
+
   /// While a window or a view still moves, an element has no fixed place on the screen: a press can miss it, and XCTest
   /// fails when it is asked for a point on it.
   func isStill(_ element: XCUIElement, in host: XCUIApplication) -> Bool {
@@ -181,6 +199,13 @@ class KeyboardTestCase: XCTestCase {
 
   nonisolated func eventText() throws -> String {
     (try? String(contentsOf: folder("events").appending(path: "keyboard.jsonl"), encoding: .utf8)) ?? ""
+  }
+
+  /// Whether the model works, as the app knew it after each of its events, or nil for an event that does not say.
+  nonisolated func modelWorksInTheApp() -> [Bool?] {
+    struct Facts: Decodable { var model_works: Bool? }
+    let text = (try? String(contentsOf: folder("events").appending(path: "app.jsonl"), encoding: .utf8)) ?? ""
+    return text.split(separator: "\n").map { (try? JSONDecoder().decode(Facts.self, from: Data($0.utf8)))?.model_works }
   }
 
   /// The newest process of the keyboard.

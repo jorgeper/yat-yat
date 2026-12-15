@@ -80,7 +80,7 @@ final class DictationTests: KeyboardTestCase {
         XCTAssertEqual(opened?.was_prepared, isReady, said)
       }
       XCTAssertEqual(new.contains { $0.event == "web.prepared" }, isReady)
-      messages.buttons["cancel"].tap()
+      try cancelDictation(in: messages)
     }
   }
 

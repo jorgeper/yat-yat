@@ -135,10 +135,14 @@ final class AppTests: KeyboardTestCase {
     open("history")
     item(text).tap()
     XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Copied'")).firstMatch.appears(within: 1), "nothing says so")
+    let before = modelWorksInTheApp().count
     let field = openTryField()  // iOS does not let a test read what was copied, but our own field can take it
     let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Paste'")).firstMatch
-    // After each new build, the keyboard loads the model once more, and until then the setup hides its field.
-    XCTAssertTrue(field.appears(within: 120), "no text field: the keyboard does not get its model ready")
+    // Until our keyboard has said something, the setup shows its field. Then it hides it until the keyboard has loaded
+    // the model, and our keyboard shows its keys meanwhile.
+    showKeyboard(in: app)
+    let works = wait(upTo: 120) { modelWorksInTheApp().dropFirst(before).compactMap { $0 }.last == true }
+    XCTAssertTrue(works, "the keyboard does not get its model ready")
     XCTAssertTrue(wait(upTo: 5) { isStill(field, in: app) }, "the field does not come to rest")  // it grows into place
     for _ in 0..<2 {  // a busy Mac can swallow the first press
       field.press(forDuration: 1.2)
