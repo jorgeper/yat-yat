@@ -366,9 +366,9 @@ The page opens the microphone first and the part that receives its sound second.
 `Delivery` gets the version when a dictation begins, and it stays until its end.
 
 - **Text field:** as before, with one repair. Some fields show typed words late. The live words wait for that, and then go on. Before, they stopped until the end of the dictation.
-- **Live preview:** each guess goes into `LiveWords`, a small value in the core library, and into nothing else. At the tap on ■, `Delivery` types what the preview shows, also the words that may still change. The final text corrects them, as in the other version. Only a recording that ends without that tap is typed once.
+- **Live preview:** each guess goes into `LiveWords`, a small value in the core library, and into nothing else. Tapping ■ clears the preview and records the destination field. Only the final text is inserted. This avoids a large correction or a lost edit when the host takes time to report typed words.
 
-Two things differ with the live preview. Sending a message does not stop the recording, because none of its words were in that message. And when the operator leaves while speaking, the text is offered with "Insert" afterwards (R23). The text goes where the cursor is when it is ready, as long as the operator has not left the keyboard.
+Two things differ with the live preview. Sending a message does not stop the recording, because none of its words were in that message. And when the operator leaves while speaking, the text is offered with "Insert" afterwards (R23). The text follows the cursor until the tap on ■. A different field after the tap gets an offer instead. The keyboard can distinguish fields only when iOS supplies their identifiers.
 
 ### Effects, colors and level
 
@@ -409,6 +409,8 @@ A port of `yat-yat/src-tauri/src/cleanup.rs` into the core library. It runs in `
 **"um" is a filler in English and a word in German,** as in "um zehn". So it stays where the text around it is German. Apple's language recognizer, a part of iOS, decides that from four words on each side, and only between English and German. An "Um" that stands alone goes. The same holds for "er", "ah" and "eh", if the operator adds them to the list.
 
 In those recordings, it was right at all 79 places with "um" in German and at 3,130 places in English. With three words on each side it made 6 mistakes, with two 18, and with one 80. An answer takes 1 to 2 ms on the Mac, and the recognizer needs 3.7 MB of memory. Nobody has measured it on an iPhone yet.
+
+Dictionary entries run in order and can expand the output of earlier entries. Before allocating a replacement, the keyboard counts the resulting UTF-16 units. If any step adds more than 16,384 units over the original length, it keeps the complete text from before the dictionary. This bounds the extra work while preserving long originals.
 
 Yat Yat cleans only the final text, and its live words are raw. Here the live words are cleaned, too, otherwise words that already stand in the field would go again.
 

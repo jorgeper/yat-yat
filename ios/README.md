@@ -23,8 +23,15 @@ speech into 4,198 words. The whole text is usually there a tenth of a second aft
 The keys are as large as Apple's and stand where its last row stands. The app offers two other layouts: a wider
 **Dictate** key with the other keys on a second page, and a row without emoji.
 
-With the switch **Live preview** on in the app, the words stand above the effect, and the text field gets them at the
-end. The keyboard is higher while you speak then.
+With **Live preview** on, the keyboard grows taller and shows the words above the effect. Stop hides the preview
+immediately. Only the final text goes into the field. If the keyboard detects a different field or a new selection
+while it finishes, tap **Insert** to place the text where you want it. Some apps give a draft a new identity
+when you return. If the words already typed still match, **Insert** offers just the missing ending.
+
+A recording ends automatically after ten minutes, or after a minute without a voice. The keyboard saves audio on
+the phone as you speak and reads it in short pieces. If the model falls behind, live words can pause while the
+recording continues. If the keyboard cannot save audio for a minute, it stops recording and retries the save.
+If you see **Couldn’t save audio**, the unsaved part is lost. Check the phone’s free storage before recording again.
 
 Opening a microphone takes iOS about a second. So the keyboard opens it when it appears, for up to 10 seconds, and iOS
 shows its orange dot. What it hears before you tap is not recorded. While other sound plays, and with wireless

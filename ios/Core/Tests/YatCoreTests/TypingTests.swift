@@ -8,6 +8,25 @@ struct TypingTests {
   private var field = Field()
   private var typing = Typing()
 
+  @Test mutating func anOfferDropsOnlyAnExactPrefixAtTheCursor() {
+    _ = guess("Pay $120")
+    #expect(typing.missing(of: "Pay $120 today.", in: field.shown) == "today.")
+    #expect(typing.missing(of: "Pay $120", in: field.shown) == nil)
+    #expect(typing.missing(of: "Pay $1.20 today.", in: field.shown) == "Pay $1.20 today.")
+    _ = typing.wasSent(from: field.shown)  // the host has acknowledged the live words
+    #expect(typing.missing(of: "Pay $1.20.", in: field.shown) == "Pay $1.20.")
+    #expect(typing.missing(of: "Pay $120.", in: field.shown) == nil)
+  }
+
+  @Test mutating func anOfferAccountsForCapitalizationInTheOriginalField() {
+    field.before = "Hello"
+    _ = guess("And good")
+    #expect(field.before == "Hello and good")
+    let ending = typing.missing(of: "And good morning.", in: field.shown)
+    #expect(ending == "morning.")
+    #expect(field.before + Insertion.text(ending ?? "", into: field.shown) == "Hello and good morning.")
+  }
+
   @Test mutating func correctsOnlyWhatHasChanged() {
     field.before = "Dear Ann. "
     #expect(guess("I'm") == Typing.Edit(insertion: "I'm"))
@@ -268,6 +287,20 @@ struct TypingTests {
     _ = guess("yes")
     #expect(typing.reopened(in: field.shown) == typing)
     #expect(typing.reopened(in: Insertion.Field(before: "Oh yes", after: "")) == nil)
+  }
+
+  @Test mutating func aSelectionPreventsAutomaticRecovery() {
+    _ = guess("yes")
+    field.isReadable = false
+    #expect(typing.reopened(in: field.shown) == nil)
+    field.isReadable = true
+    #expect(typing.reopened(in: field.shown) == typing)
+  }
+
+  @Test mutating func cancelLeavesTheSameWordInDifferentContextAlone() {
+    _ = guess("yes")
+    field.before = "Oh yes"
+    #expect(typing.takeBack(from: field.shown) == Typing.Edit())
   }
 
   /// iOS has dropped them while it took the keyboard away.

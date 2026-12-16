@@ -19,8 +19,9 @@ final class WriterTests {
     folder = SharedFolder(url: url)
     journal = Journal(folder)
     writer = Self.makeWriter(folder)
-    writer.onGuess = { [unowned self] number, _, text in guesses[number] = text }
-    writer.onEnd = { [unowned self] number, outcome in
+    writer.onGuess = { [weak self] number, _, text in self?.guesses[number] = text }
+    writer.onEnd = { [weak self] number, outcome in
+      guard let self else { return }
       order.append(number)
       outcomes[number] = Self.words(outcome)
     }
@@ -49,6 +50,84 @@ final class WriterTests {
     #expect(outcomes == [1: FakeReader.text(words: 20)])
     #expect(!writer.isFinishing)
     #expect(journal.waiting().map(\.text) == [FakeReader.text(words: 20)], "the text would be lost with this process")
+  }
+
+  @Test func tenMinutesWaitingForTheModelProduceOneFinalText() async throws {
+    let piece = FakeReader.sound(words: 10)
+    writer.begin(1)
+    let duration = Sound.samples(600)
+    let repetitions = duration / piece.count
+    for _ in 0..<repetitions {
+      writer.add(piece, rate: 16_000, to: 1)
+      await Task.yield()  // other tests also use the main actor
+    }
+    writer.add(Array(repeating: 0, count: duration % piece.count), rate: 16_000, to: 1)
+    writer.end(1)
+    writer.load("v3") { FakeReader() }
+    try await until(attempts: 3_000) { !writer.isFinishing }
+    #expect(order == [1])
+    #expect(guesses.isEmpty, "a stopped recording must never type provisional text")
+    let expected = Array(repeating: FakeReader.text(words: 10), count: repetitions).joined(separator: " ")
+    #expect(outcomes[1] == expected)
+  }
+
+  @Test func aTransientErrorInTheMiddleOfFinalizationDoesNotDuplicateSound() async throws {
+    writer.load("v3") { BrokenReader(readsThatFail: 1) }
+    say(words: 110, as: 1)
+    try await until { !writer.isFinishing }
+    #expect(outcomes[1] == FakeReader.text(words: 110))
+    #expect(guesses.isEmpty)
+  }
+
+  @Test func aBrokenModelStopsAtTheFailedWindowAndTheNextOneRecoversEverything() async throws {
+    let attempts = Mutex(0)
+    writer.load("v3") { BrokenReader(readsThatFail: .max) { attempts.withLock { $0 += 1 } } }
+    try await until { writer.model == .ready }
+    writer.begin(1)
+    let piece = FakeReader.sound(words: 5)
+    writer.add(piece, rate: 16_000, to: 1)
+    try await until { attempts.withLock { $0 > 0 } }
+    for _ in 0..<59 { writer.add(piece, rate: 16_000, to: 1) }
+    writer.end(1)
+    try await until { outcomes[1] == "failed" }
+    #expect(attempts.withLock { $0 } == 3, "one preview and at most two attempts at the failed window")
+    #expect(writer.model == .unknown)
+    // The first full window needs a little more sound before the recognizer chooses a cut.
+    struct Failure: Decodable { let sound_s: Double }
+    let line = try #require(events().split(separator: "\n").first { $0.contains("text.failed") })
+    let read = try JSONDecoder().decode(Failure.self, from: Data(line.utf8)).sound_s
+    #expect(read <= Sound.seconds(2 * Parakeet.maxSamples))
+    try leaveBehind()
+    writer.load("v3") { FakeReader() }
+    try await until { writer.model == .ready }
+    writer.readLeftOver()
+    try await until(attempts: 1_500) { !writer.isFinishing }
+    #expect(guesses.isEmpty)
+    #expect(outcomes[0] == Array(repeating: FakeReader.text(words: 5), count: 60).joined(separator: " "))
+  }
+
+  @Test func endingWhileAGuessIsInFlightSuppressesIt() async throws {
+    let reader = PausedReader()
+    writer.load("v3") { reader }
+    try await until { writer.model == .ready }
+    writer.begin(1)
+    writer.add(FakeReader.sound(words: 4), rate: 16_000, to: 1)
+    try await until { reader.started.withLock { $0 } }
+    writer.end(1)
+    reader.resume.signal()
+    try await until { !outcomes.isEmpty }
+    #expect(guesses.isEmpty)
+    #expect(outcomes == [1: FakeReader.text(words: 4)])
+  }
+
+  @Test func renewalDoesNotKeepAnAbandonedWriterAlive() {
+    weak var abandoned: Writer?
+    do {
+      let pending = Self.makeWriter(folder)
+      abandoned = pending
+      pending.begin(1)
+    }
+    #expect(abandoned == nil)
   }
 
   @Test func losesNothingWhileThereIsNoModel() async throws {
@@ -157,6 +236,7 @@ final class WriterTests {
     writer.end(1)
     try await until { !outcomes.isEmpty }
     #expect(journal.waiting().map(\.text) == [FakeReader.text(words: 7)])
+    #expect(outcomes[1] == "dropped", "only the process that stored the text may deliver it")
   }
 
   /// It could not read it, and nobody else would: it looks as if somebody took care of it.
@@ -166,6 +246,57 @@ final class WriterTests {
     let next = Self.makeWriter(folder)
     next.readLeftOver()
     #expect(!next.isFinishing)
+  }
+
+  @Test(arguments: [false, true])
+  func aTruncatedJournalCannotDeliverAnIncompleteText(readOnly: Bool) async throws {
+    say(words: 10, as: 1)
+    let file = try #require(try sounds().first)
+    let handle = try FileHandle(forWritingTo: file)
+    try handle.truncate(atOffset: UInt64(2 * Sound.rate))
+    try handle.close()
+    let directory = try folder.folder("journal")
+    if readOnly { try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path) }
+    writer.load("v3") { FakeReader() }
+    try await until { !writer.isFinishing }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    #expect(outcomes[1] == "unsaved")
+    #expect(journal.waiting().isEmpty)
+    try leaveBehind()
+    let next = Self.makeWriter(folder)
+    next.load("v3") { FakeReader() }
+    try await until { next.model == .ready }
+    next.readLeftOver()
+    try await until { !next.isFinishing }
+    #expect(journal.waiting().isEmpty)
+  }
+
+  @Test(arguments: [true, false])
+  func aCompetingResultWinsEvenIfOurReaderHasAlreadyStarted(hearsWords: Bool) async throws {
+    let reader = PausedReader(hearsWords: hearsWords)
+    say(words: 3, as: 1)
+    writer.load("v3") { reader }
+    try await until { reader.started.withLock { $0 } }
+    let id = try #require(journal.leftOver(now: .now + 60).first)
+    try journal.store("The other text.", for: id)
+    reader.resume.signal()
+    try await until { !writer.isFinishing }
+    #expect(outcomes[1] == "dropped")
+    #expect(journal.waiting().map(\.text) == ["The other text."])
+  }
+
+  @Test func silenceAlsoNeedsToWinTheJournalWrite() async throws {
+    let reader = PausedReader(hearsWords: false)
+    say(words: 3, as: 1)
+    writer.load("v3") { reader }
+    try await until { reader.started.withLock { $0 } }
+    let directory = try folder.folder("journal")
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+    reader.resume.signal()
+    try await until { !writer.isFinishing }
+    #expect(outcomes[1] == "failed")
+    #expect(journal.leftOver(now: .now + 60).count == 1)
   }
 
   @Test func anotherProcessWasQuicker() async throws {
@@ -315,14 +446,15 @@ final class WriterTests {
     #expect(!all.contains { $0 > 0.15 })
   }
 
-  @Test func soundThatCannotBeKeptIsAProblemTheOperatorHearsOf() async throws {
+  @Test(arguments: [true, false])
+  func soundThatCannotBeKeptIsAProblemTheOperatorHearsOf(hasModel: Bool) async throws {
     writer.patience = .milliseconds(100)
-    writer.load("ultra") { FakeReader() }
+    if hasModel { writer.load("ultra") { FakeReader() } }
     let journal = try folder.folder("journal")
     try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: journal.path)
     say(words: 3, as: 1)
     try await until { !outcomes.isEmpty }
-    #expect(outcomes == [1: "failed"])
+    #expect(outcomes == [1: "unsaved"])
     #expect(try events().contains("Permission denied"), "that its file is missing only follows from that")
   }
 
@@ -445,6 +577,7 @@ final class WriterTests {
     case .text(_, let text): text
     case .nothingHeard: "nothing"
     case .dropped: "dropped"
+    case .unsaved: "unsaved"
     case .failed: "failed"
     }
   }
@@ -469,8 +602,10 @@ final class WriterTests {
       .filter { $0.pathExtension == "pcm" }
   }
 
-  private func until(_ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation) async throws {
-    for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+  private func until(
+    attempts: Int = 500, _ condition: () -> Bool, _ location: SourceLocation = #_sourceLocation
+  ) async throws {
+    for _ in 0..<attempts where !condition() { try await Task.sleep(for: .milliseconds(10)) }
     try #require(condition(), "does not happen", sourceLocation: location)
   }
 }
@@ -479,14 +614,40 @@ final class WriterTests {
 private final class BrokenReader: SpeechReader {
   private let reader = FakeReader()
   private var readsThatFail: Int
-  init(readsThatFail: Int) { self.readsThatFail = readsThatFail }
+  private let onFailure: () -> Void
+  init(readsThatFail: Int, onFailure: @escaping () -> Void = {}) {
+    self.readsThatFail = readsThatFail
+    self.onFailure = onFailure
+  }
 
   func read(_ sound: ArraySlice<Float>) throws -> [Word] {
     if readsThatFail > 0, sound.contains(where: { $0 != 0 }) {
+      onFailure()
       readsThatFail -= 1
       throw FakeReader.Broken()
     }
     return try reader.read(sound)
+  }
+}
+
+/// Hold the first non-silent read until the test has stopped recording or another writer has won.
+private final class PausedReader: SpeechReader, Sendable {
+  let started = Mutex(false)
+  let resume = DispatchSemaphore(value: 0)
+  let hearsWords: Bool
+
+  init(hearsWords: Bool = true) { self.hearsWords = hearsWords }
+
+  func read(_ sound: ArraySlice<Float>) throws -> [Word] {
+    guard sound.contains(where: { $0 != 0 }) else { return [] }
+    let wasStarted = started.withLock { flag in
+      defer { flag = true }
+      return flag
+    }
+    if !wasStarted {
+      guard resume.wait(timeout: .now() + 10) == .success else { throw FakeReader.Broken() }
+    }
+    return hearsWords ? try FakeReader().read(sound) : []
   }
 }
 

@@ -32,6 +32,7 @@ final class ViewsOnScreen {
   private(set) var current: UIInputViewController?
   /// What iOS has shown and not taken away, also in apps that are out of sight.
   private let open = NSHashTable<UIInputViewController>.weakObjects()
+  private var observers: [any NSObjectProtocol] = []
   /// When the view went away. Nil while there is one, and when the operator has left.
   private var emptySince: ContinuousClock.Instant?
 
@@ -44,15 +45,20 @@ final class ViewsOnScreen {
     }
   }
 
+  isolated deinit {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+  }
+
   /// What iOS says about the app of an open view.
   private func observe(_ name: Notification.Name, _ action: @escaping @MainActor (UIInputViewController) -> Void) {
-    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+    let observer = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
       let app = (note.object as AnyObject?).map(ObjectIdentifier.init)
       MainActor.assumeIsolated {
         let view = self?.open.allObjects.first { app != nil && $0.extensionContext.map(ObjectIdentifier.init) == app }
         if let view { action(view) }
       }
     }
+    observers.append(observer)
   }
 
   func appeared(_ controller: UIInputViewController) {

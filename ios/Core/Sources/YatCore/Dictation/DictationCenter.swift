@@ -38,6 +38,9 @@ public final class DictationCenter {
   /// All sound that the microphone hears, and its rate.
   @ObservationIgnored public var onSound: ([Float], Double) -> Void = { _, _ in }
 
+  /// Freeze the destination as soon as capture stops, even on a timeout or unexpected microphone closure.
+  @ObservationIgnored public var onStop: (Int) -> Void = { _ in }
+
   @ObservationIgnored private let microphone: any Microphone
   @ObservationIgnored private let writer: Writer
   @ObservationIgnored private let events: Events
@@ -105,6 +108,8 @@ public final class DictationCenter {
   public func stop(because reason: String) {
     guard isRecording, phase != .stopping else { return }
     phase = .stopping
+    writer.stopPreviews(recording)
+    onStop(recording)
     log("mic.stop", ["reason": .text(reason)])
     microphone.stop(recording)
   }
@@ -131,6 +136,7 @@ public final class DictationCenter {
   private func heard(_ samples: [Float], rate: Double) {
     let loudest = samples.reduce(0) { max($0, abs($1)) }
     if loudest > 0 || summary != nil { writer.add(samples, rate: rate, to: recording) }
+    if writer.bufferFull { return stop(because: "could not save sound") }
     // A microphone that is not ready yet, or that iOS has muted, delivers exact zeros. A quiet room does not.
     guard loudest > 0 else { return }
     lastSound = .now
@@ -174,6 +180,7 @@ public final class DictationCenter {
   }
 
   private func end(_ phase: Phase) {
+    if self.phase != .stopping { onStop(recording) }
     if !isCancelled { writer.end(recording) }
     watch?.cancel()
     watch = nil

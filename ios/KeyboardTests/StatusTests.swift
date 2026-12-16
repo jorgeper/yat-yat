@@ -68,6 +68,11 @@ final class StatusTests {
     #expect((status.recording, status.notice) == (.paused, "Paused. Microphone in use"))
   }
 
+  @Test func reportsAStorageFailureEvenWithoutAModel() {
+    delivery.ended(1, .unsaved)
+    expect("Couldn’t save audio", "Check available storage")
+  }
+
   @Test func aModelThatDoesNotLoad() async throws {
     writer.load("ultra") {
       Thread.sleep(forTimeInterval: 4)
@@ -167,6 +172,9 @@ final class StatusTests {
     try await until { status.key == .init() }  // after a moment, as on the Mac
     delivery.ended(0, .failed(CancellationError()))
     expect("Dictate", "No text yet, trying again")
+    delivery.ended(1, .unsaved)
+    expect("Couldn’t save audio", "Check available storage")
+    checkRoom(for: status.key)
   }
 
   @Test(arguments: [

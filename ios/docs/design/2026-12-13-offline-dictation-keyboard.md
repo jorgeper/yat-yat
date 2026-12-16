@@ -228,7 +228,7 @@ The project in F2 is MIT licensed, has one dictation button and runs an English 
 5. **Words go into the field.** The keyboard types a word as soon as two guesses in a row agree on it, and corrects it when two later ones agree on another (see "Text"). With the live preview, the words stand in the keyboard instead (ADR-031).
 6. **A window closes.** When the open window holds more than one read can take, it is cut at its longest pause, read a last time, and its text stays. The cost of a read therefore stays the same in a long dictation.
 7. **The operator taps again.** The page records for up to 200 ms more, so that the last syllable is not cut. Then it closes the microphone, or keeps it open for up to 10 s for the next tap (ADR-044). Leaving the keyboard ends the dictation, too, and so does a minute without a voice. Sending the message also ends it, but not with the live preview.
-8. **The final read.** The model reads the open window once more. The whole text is stored, then the sound file is deleted.
+8. **The final read.** At any stop, including automatic stops, guesses can no longer reach the field. The keyboard remembers the field and checks for a changed selection before insertion. The microphone can still send the last syllable. After it closes, the model finishes any outstanding windows and reads the open window once more. The first process to store a text owns delivery. The sound file is deleted after the write.
 9. **The final text corrects the field,** from the first letter that differs. If the operator has left meanwhile, the text waits (see "Journal").
 
 Letting go of the Dictate key does nothing. Each dictation has its own number, sound and text, so a new one can start while the last one is still being read. Texts are finished in the order in which the dictations were started.
@@ -292,6 +292,16 @@ The model is Parakeet TDT 0.6B in the format of Core ML, Apple's machine learnin
 - **Empty reads.** Parakeet's usual failure is not an error but an empty or far too short text. If the text is empty, or has fewer than 60 % of the words that the last read heard in this window, the sound is read again. First it gets half a second of silence in front, then it loses its last 0.2 s. Words that were shown are never replaced by nothing.
 - **Silence.** Parakeet can turn silence into words such as "Okay". Sound that stays below a low level (0.0013) or is shorter than 0.3 s is not read. The level comes from another project's iPhone and is checked with Q9.
 
+### Long recordings and retries
+
+The ten-minute limit bounds the journal at about 19.2 MB of mono 16-bit audio. `Writer` reads at most 14.5 seconds from it per batch. The recognizer can have up to one previous open window plus that batch (29 seconds, about 1.86 MB of Float samples). This bound describes the audio payload. Decoder buffers, temporary copies, text, the keyboard and WebKit need additional memory.
+
+- A thrown preview error releases the transcript. Further audio stays in the journal until the microphone closes. Finalization starts again at the beginning in this case.
+- A stopped or recovered recording advances through complete windows without publishing guesses. A failed batch gets one retry with the same buffered sound. Two failures release the transcript and model, leaving the journal for recovery.
+- After a long pause, the prior room estimate can exceed the new voice level. Two audible stretches separated by a quiet gap allow a new read at the lower level. This is a heuristic and can miss an isolated soft word.
+
+`WriterTests` exercises ten minutes with a deterministic reader and separately checks recovery after persistent recognition failures. A recorded-speech replay on a Mac checks the model. Neither measures peak memory of an iPhone keyboard under pressure.
+
 ### Memory guard
 
 iOS itself reports the memory it counts against the keyboard, what is left, and what lies on the Neural Engine outside the count. The limits follow hex and the known reasons for F6 (`Core/Sources/YatCore/Speech/ModelGuard.swift`).
@@ -333,8 +343,8 @@ Every dictation has its own files in the shared folder, named by its ID (`Core/S
 | `<id>.done` | A keyboard | Inserted or discarded. Sound and words are deleted at once. This mark stays, because a frozen process can still come back with a text |
 
 - **The first text wins.** A frozen process can wake up after another one has read its sound. Creating the text file then fails, and the late text is dropped. File locks would be simpler, but iOS ends the process for them (F17).
-- **Left-over sound** is a sound file without a text that nobody has written to for 10 s. While a process waits for the model or reads, it renews the file's date every second. The next keyboard reads left-over sound. A sound file beside a text is deleted unread.
-- **The text completes itself** when the keyboard is back where the typed words still stand right before the cursor. This needs no tap, and it also works when iOS has ended the first keyboard or dropped the last typed words. It never happens while somebody speaks or while iOS swaps the field (F24). If little text stood before the words, nothing else may stand there now, because another message can end with the same word.
+- **Left-over sound** is a sound file without a text that nobody has written to for 10 s. While a process waits for the model or reads, it renews the file's date every second. The next keyboard reads left-over sound. A sound file beside a text is deleted unread. A file the original writer knows is truncated carries the extended attribute `com.yatyat.incomplete` and stays out of recovery until cleanup.
+- **The text completes itself** when the document identifier still matches and the typed words stand right before the cursor. If the same draft returns with a new identifier, matching words can shorten an Insert offer but cannot authorize an edit. This needs no tap, and it also works when iOS has ended the first keyboard or dropped the last typed words. It never happens while somebody speaks or while iOS swaps the field (F24). If little text stood before the words, nothing else may stand there now, because another message can end with the same word.
 - **Anywhere else, the words are offered.** Only the operator knows whether they belong there. The keyboard shows Insert and discard, with the words that stand in no field yet. Nothing goes in without a tap, and a tap need not wait for a claim.
 - **Before inserting by itself,** the keyboard checks that it was never hidden since the dictation began, and that this is the field where the newest words went. iOS numbers the fields with a `documentIdentifier`, and a number that is missing both times counts as the same. Then the keyboard creates the claim. This fails if the claim exists, so two processes cannot insert the same text.
 - **After inserting,** it waits 100 ms. If it is still on screen then, the text has arrived, and it marks the dictation as done. A claim without this mark may not have arrived (F12), so its text is offered again.
@@ -378,7 +388,7 @@ If iOS closes the web route, wave W6 adds the remote control of option B. Its de
 | iOS ends the keyboard | iOS shows Apple's keyboard instead. In the simulator, one tap on the globe brings ours back, sometimes a second one. The next process reads the sound file, and completes or offers the text |
 | iOS has deleted the prepared copy of the model | It is prepared again, and after 3 s the line with the bar takes the place of the keys |
 | A read throws an error twice | The sound is kept, and the model is loaded again. Every keyboard process then tries to read it at most three times |
-| The sound cannot be stored, for example on a full iPhone | The keyboard holds up to 60 s of it in memory and tries again with every new piece. If that does not help, the Dictate key says that there is no text yet |
+| The sound cannot be stored, for example on a full iPhone | The keyboard buffers up to a minute and stops capture when that buffer fills. It retries for another minute after stopping. If the save still fails, the key says “Couldn’t save audio”. An earlier saved portion may be recoverable. If the original writer detects a truncated file, it sets it aside until the usual seven-day cleanup so another process cannot treat the fragment as complete |
 | Nothing was heard | The Dictate key says "Nothing heard", and typed words are taken back |
 | The web process ends | Before the first sound, the keyboard tries once more with a new page. Later, the dictation ends with the sound so far, and a new page is loaded |
 | Nobody speaks for a minute, or a dictation reaches 10 minutes | It ends as if the operator had tapped |

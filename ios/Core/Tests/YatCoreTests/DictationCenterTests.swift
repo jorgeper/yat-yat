@@ -78,6 +78,58 @@ struct DictationCenterTests {
     #expect(text == FakeReader.text(words: 5))
   }
 
+  @Test func stopDisablesGuessesWhileTheMicrophoneDeliversTheFinalSyllable() async throws {
+    let center = makeCenter()
+    var guesses = 0, text: String?
+    writer.onGuess = { _, _, _ in guesses += 1 }
+    writer.onEnd = { if case .text(_, let words) = $1 { text = words } }
+    writer.load("v3") { FakeReader() }
+    try await until { writer.model == .ready }
+    center.tap()
+    microphone.send(.sound(FakeReader.sound(words: 2), rate: 16_000))
+    center.tap()
+    microphone.send(.sound(FakeReader.sound(words: 3...3), rate: 16_000))
+    try await Task.sleep(for: .milliseconds(150))
+    microphone.send(.closed(reason: "stopped"))
+    try await until { text != nil }
+    #expect(guesses == 0)
+    #expect(text == FakeReader.text(words: 3))
+  }
+
+  @Test func fullStorageStopsTheMicrophoneInsteadOfDroppingTheRest() throws {
+    let center = makeCenter()
+    var stopped = [Int]()
+    center.onStop = { stopped.append($0) }
+    let directory = try folder.folder("journal")
+    try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: directory.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path) }
+    center.tap()
+    let block = MicrophoneEvent.sound(Array(repeating: 0.1, count: Sound.samples(10)), rate: 16_000)
+    for _ in 0..<6 { microphone.send(block) }
+    #expect(microphone.stopped == [1])
+    #expect(center.phase == .stopping)
+    #expect(stopped == [1])
+    center.cancel()
+    microphone.send(.closed(reason: "cancelled"))
+    #expect(stopped == [1])
+  }
+
+  @Test func anUnexpectedClosureFreezesTheDestinationOnce() {
+    let center = makeCenter()
+    var stopped = [Int]()
+    center.onStop = { stopped.append($0) }
+    center.tap()
+    microphone.send(sound)
+    microphone.send(.closed(reason: "lost microphone"))
+    #expect(stopped == [1])
+    center.tap()
+    microphone.send(sound)
+    center.tap()
+    #expect(stopped == [1, 2])
+    microphone.send(.closed(reason: "stopped"))
+    #expect(stopped == [1, 2])
+  }
+
   @Test func silenceFromAnUnreadyMicrophoneIsNotListening() {
     let center = makeCenter()
     center.tap()

@@ -16,6 +16,8 @@ public struct Typing: Codable, Equatable, Sendable {
 
   /// What was typed and can still be corrected.
   private(set) var text = ""
+  /// Two documents can show the same words. Some apps supply no identifier.
+  private var document: UUID?
   /// Its words with the signs that the recognizer sees behind them, and all words of its last guess.
   private var words: [String] = []
   private var guessed: [String] = []
@@ -39,8 +41,9 @@ public struct Typing: Codable, Equatable, Sendable {
   /// Types the newest guess, as far as it can be trusted. Seen with Parakeet, with a guess every 0.3 s: if all of it went
   /// into the field, something there would change 60 times a minute. With the words that two guesses agree on, it is 8
   /// times, and the words come 0.4 s later.
-  public mutating func guess(_ dictated: String, in field: Insertion.Field) -> Edit {
-    look(at: field)
+  public mutating func guess(_ dictated: String, in field: Insertion.Field, document: UUID? = nil) -> Edit {
+    look(at: field, changedDocument: self.document != document)
+    self.document = document
     let guess = Self.words(rest(of: dictated))
     let trusted = guess.prefix(Self.same(guess, guessed))
     repeats = guess == guessed ? min(repeats + 1, 3) : 0
@@ -75,13 +78,8 @@ public struct Typing: Codable, Equatable, Sendable {
 
   /// For `finish`, if the field still looks as it was left. The last words can be missing there, because iOS drops what is
   /// typed while it takes the keyboard away.
-  public func reopened(in field: Insertion.Field) -> Typing? {
-    let typed = [text, seen].first { typed in
-      guard !typed.isEmpty, Self.ends(field, with: before + typed) else { return false }
-      // When little was there before, it was all. Another text can end with the same word.
-      return before.count >= Self.enough || (field.before ?? "").count <= (before + typed).count
-    }
-    guard let typed else { return nil }
+  public func reopened(in field: Insertion.Field, document: UUID? = nil) -> Typing? {
+    guard self.document == document, let typed = [text, seen].first(where: { matches($0, in: field) }) else { return nil }
     var typing = self
     typing.text = typed
     return typing
@@ -90,7 +88,7 @@ public struct Typing: Codable, Equatable, Sendable {
   /// True once, when the app has taken the typed words out of the field, as a messenger does when it sends them. Ask
   /// after every change, because a short message can be gone before the next guess.
   public mutating func wasSent(from field: Insertion.Field) -> Bool {
-    if isThere(in: field) { seen = text }
+    if matches(text, in: field) { seen = text }
     guard !seen.isEmpty, field.isEmpty else { return false }
     look(at: field)  // from now on, only the words behind them can be missing
     return true
@@ -98,23 +96,39 @@ public struct Typing: Codable, Equatable, Sendable {
 
   /// What has to be typed in another field, from the first word that could still be corrected. Nil when all words of the
   /// whole text stand in the field already.
-  public func missing(of dictated: String) -> String? {
+  public func missing(of dictated: String, in field: Insertion.Field? = nil) -> String? {
     let rest = rest(of: dictated)
-    return Self.words(rest).map(Self.plain) == Self.words(seen).map(Self.plain) ? nil : rest
+    var present = seen
+    // Messages sometimes gives a draft a new document identifier after a trip to the Home Screen.
+    // The words still at the cursor can shorten an offer, but never authorize an automatic edit.
+    if let field, let typed = [text, seen].first(where: { matches($0, in: field) }) {
+      present = typed
+      let place = Insertion.Field(before: before, after: field.after, isOneLine: field.isOneLine)
+      let formatted = Self.words(Self.straight(Insertion.text(rest, into: place)))
+      let prefix = Self.words(Self.straight(typed))
+      if formatted.starts(with: prefix) {
+        return formatted.count == prefix.count ? nil : Self.words(rest).dropFirst(prefix.count).joined(separator: " ")
+      }
+    }
+    // Only a change of sentence ending or capitalization can be ignored. Keep decimals and prices.
+    func spoken(_ text: String) -> String {
+      Self.straight(text).trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacing(/[.,?!…]+$/, with: "")
+    }
+    return spoken(rest) == spoken(present) ? nil : rest
   }
 
   // MARK: What has been typed
 
   /// Follows what the app or the operator did to the field since the last edit.
-  private mutating func look(at field: Insertion.Field) {
-    if isThere(in: field) {
+  private mutating func look(at field: Insertion.Field, changedDocument: Bool = false) {
+    if !changedDocument, matches(text, in: field) {
       seen = text
       return
     }
     // This goes into the journal, so it holds no more of what else is written there than it needs.
     let shown = String((field.before ?? "").suffix(Self.enough))
     if !text.isEmpty {
-      if seen.isEmpty, shown == before { stale = shown }  // as if nothing had been typed
+      if !changedDocument, seen.isEmpty, shown == before { stale = shown }  // as if nothing had been typed
       seen = ""
       settled += Self.words(text).count
       lastSettled = Self.words(text).last ?? ""
@@ -123,7 +137,7 @@ public struct Typing: Codable, Equatable, Sendable {
       words = []
       guessed = []
     }
-    guard shown != stale else { return }
+    guard changedDocument || shown != stale else { return }
     stale = nil
     before = shown
   }
@@ -147,12 +161,13 @@ public struct Typing: Codable, Equatable, Sendable {
     return words.dropFirst(end).joined(separator: " ")
   }
 
-  /// While something is selected, deleting would take that first.
-  private func isThere(in field: Insertion.Field) -> Bool { field.isReadable && !text.isEmpty && Self.ends(field, with: text) }
-
-  private static func ends(_ field: Insertion.Field, with typed: String) -> Bool {
-    let shown = straight(field.before ?? ""), typed = straight(typed)
-    return shown.hasSuffix(typed) || shown.count >= enough && typed.hasSuffix(shown)
+  /// Never replace a selection on recovery, or delete a matching word in a different context.
+  private func matches(_ typed: String, in field: Insertion.Field) -> Bool {
+    guard field.isReadable, !typed.isEmpty else { return false }
+    let shown = Self.straight(field.before ?? ""), expected = Self.straight(before + typed)
+    if shown.count >= Self.enough, expected.hasSuffix(shown) { return true }
+    // When little was there before, it was all.
+    return before.count >= Self.enough ? shown.hasSuffix(expected) : shown == expected
   }
 
   /// Many apps bend the quotes that a keyboard types.

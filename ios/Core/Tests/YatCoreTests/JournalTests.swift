@@ -71,6 +71,26 @@ struct JournalTests {
     #expect(try !exists(id, "pcm"))
   }
 
+  @Test func knownIncompleteSoundCannotReturnFromAFrozenReader() throws {
+    let id = try dictate()
+    try keyboard.setAsideIncompleteSound(id)
+    #expect(!app.needsText(id))
+    #expect(try !app.store("only the beginning", for: id))
+    #expect(app.waiting().isEmpty)
+
+    // Another process stopped between publishing the JSON and checking the sound file.
+    let other = UUID()
+    try app.store("only the beginning", for: other)
+    try FileManager.default.moveItem(at: file(other, "json"), to: file(id, "json"))
+    #expect(app.waiting().isEmpty)
+    app.cleanUp()
+    #expect(try exists(id, "pcm"))
+    #expect(app.waiting().isEmpty)
+    #expect(app.leftOver(now: .now + 60).isEmpty)
+    app.cleanUp(now: .now + 8 * day)
+    #expect(try files().isEmpty)
+  }
+
   @Test func anEmptyTextIsAText() throws {
     let id = try dictate()
     try keyboard.store("", for: id)
@@ -215,7 +235,9 @@ struct JournalTests {
     #expect(try files() == mark)
     app.note(Typing(), of: id)  // from a process that was frozen
     #expect(try files() == mark)
+    try app.append([0.1], to: id)
     #expect(try !app.store("Good morning.", for: id), "then the history would keep what the operator has deleted there")
+    #expect(try files() == mark)
     try Data().write(to: file(id, "typing"))  // frozen between its look at the mark and its note
     #expect(!app.claim(id))
     app.cleanUp()
@@ -257,6 +279,9 @@ struct JournalTests {
     let start = Date.now - 6.9 * day
     let (text, sound) = try (dictate(startedAt: start), dictate(startedAt: start))
     try app.store("read six days later", for: text)
+    let partial = try dictate(startedAt: start)
+    keyboard.renew(partial)
+    try keyboard.setAsideIncompleteSound(partial)
     keyboard.renew(sound)  // somebody has just tried to read it, in vain
     app.cleanUp()
     #expect(app.waiting().map(\.id) == [text])

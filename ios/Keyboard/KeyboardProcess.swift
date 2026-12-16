@@ -54,6 +54,7 @@ final class KeyboardProcess {
     microphone.mayBeReady = { [weak self] in self?.mayOpenMicrophoneEarly == true }
     writer.onGuess = { [weak self] in self?.heard($0, $1, $2) }
     writer.onEnd = { [delivery] in delivery.ended($0, $1) }
+    center.onStop = { [delivery] in delivery.stopped($0) }
     center.onSound = { [weak self] in self?.show($0, rate: $1) }
     views.onChange = { [microphone] in microphone.move(to: $0.view) }
     views.onLeave = { [weak self] in self?.left() }
@@ -162,13 +163,11 @@ final class KeyboardProcess {
     if case .failed = writer.model, !center.isRecording {
       modelGuard.forgive()
     } else {
-      let (last, wasStopping) = (center.recording, center.phase == .stopping)
+      let last = center.recording
       readSettings()
       center.tap()
       if center.recording != last {
         delivery.began(center.recording, showsPreview: choices.showsPreview)
-      } else if center.phase == .stopping, !wasStopping {
-        delivery.stopped(center.recording)
       }
     }
     loadModel()
@@ -182,10 +181,12 @@ final class KeyboardProcess {
   /// iOS reports what the app does to the field, but not that typed words have arrived. Without a second look, a short
   /// message that is sent before the next guess seems never to have been there.
   private func heard(_ number: Int, _ id: UUID, _ words: String) {
+    guard number == center.recording, center.phase == .listening || center.phase == .interrupted else { return }
     delivery.heard(number, id, words)
+    guard delivery.preview == nil else { return }
     Task {
       try? await Task.sleep(for: Delivery.arrival)
-      textChanged()
+      if number == center.recording { textChanged() }
     }
   }
 

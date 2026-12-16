@@ -68,6 +68,11 @@ final class WebMicrophone: NSObject, Microphone {
     self.obstacle = obstacle
   }
 
+  isolated deinit {
+    deadline?.cancel()
+    signsOfLife?.cancel()
+  }
+
   static let source: String = {
     let file = Bundle(for: WebMicrophone.self).url(forResource: "Microphone", withExtension: "html")!
     return try! String(contentsOf: file, encoding: .utf8)
@@ -121,8 +126,10 @@ final class WebMicrophone: NSObject, Microphone {
 
   /// Opening takes up to two seconds. Who has to wait for that after the tap loses words.
   private func prepare() {
-    Task {
-      guard mayWait, await obstacle() == nil, page == .ready, canRecord, host?.isOnScreen == true else { return }
+    Task { [weak self, weak web, weak host, obstacle] in
+      // The keyboard may have gone away or changed pages while iOS gave us access to the settings.
+      guard self?.mayWait == true, await obstacle() == nil, let self, self.web === web, self.host === host,
+        host?.isOnScreen == true, page == .ready, canRecord, recording == nil else { return }
       run("prepare(\(Timing.readiness))")
       sendSignsOfLife()
     }
@@ -133,7 +140,11 @@ final class WebMicrophone: NSObject, Microphone {
   private var mayWait: Bool { mayBeReady() && !usesBluetooth }
 
   /// Call this when the keyboard has gone.
-  func rest() { run("rest()") }
+  func rest() {
+    host = nil
+    signsOfLife?.cancel()
+    run("rest()")
+  }
 
   // MARK: Recording
 

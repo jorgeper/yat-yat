@@ -52,6 +52,57 @@ struct DeliveryTests {
     #expect(controller.field.before == "Ann Lee.")
   }
 
+  @Test(arguments: ["Yes", "Oh Yes"])
+  func switchingFieldsNeverCorrectsAnIdenticalSuffix(other: String) throws {
+    let id = begin(1)
+    hear(1, id, "Yes", "Yes")
+    controller.field.number = UUID()
+    controller.field.before = other
+    hear(1, id, "No thanks", "No thanks")
+    #expect(controller.field.before == other + " thanks")
+    try end(1, id, "No thanks.")
+    #expect(controller.field.before == other + " thanks.")
+  }
+
+  @Test func aMatchingTextInAnotherDocumentDoesNotTriggerRecovery() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    let first = controller.field.number
+    controller.field.number = UUID()
+    try end(1, id, "See you tomorrow.")
+    #expect(controller.field.before == "See you")
+    #expect(delivery.offer?.id == id)
+    controller.field.number = first
+    delivery.refresh()
+    #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  @Test func aNewDocumentNumberRequiresATapForOnlyTheMissingWords() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    delivery.left()
+    controller.field.number = UUID()
+    try end(1, id, "See you tomorrow.")
+    #expect(controller.field.before == "See you")
+    #expect(delivery.offer?.text == "tomorrow.")
+    delivery.insert()
+    #expect(controller.field.before == "See you tomorrow.")
+    #expect(delivery.offer == nil)
+  }
+
+  @Test func theOfferIsRecheckedWhenTheCursorMoves() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    delivery.left()
+    controller.field.number = UUID()
+    try end(1, id, "See you tomorrow.")
+    #expect(delivery.offer?.text == "tomorrow.")
+    controller.field.before = "Elsewhere"
+    delivery.insert()
+    #expect(controller.field.before == "Elsewhere")
+    #expect(delivery.offer?.text == "See you tomorrow.")
+  }
+
   enum Change: CaseIterable { case leftAndBack, gone, otherField }
 
   @Test(arguments: Change.allCases)
@@ -120,6 +171,20 @@ struct DeliveryTests {
     try store("See you tomorrow.", id)
     let next = Delivery(events: Events(process: "test", in: folder), journal: journal) { [controller] in controller }
     next.refresh()
+    #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  @Test func automaticRecoveryWaitsForASelectionToClear() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    controller.field.selected = "next week"
+    delivery.left()
+    try end(1, id, "See you tomorrow.")
+    #expect(controller.field.selected == "next week")
+    #expect(controller.field.before == "See you")
+    #expect(journal.waiting().map(\.isClaimed) == [false])
+    controller.field.selected = nil
+    delivery.refresh()
     #expect(controller.field.before == "See you tomorrow.")
   }
 
@@ -338,36 +403,101 @@ struct DeliveryTests {
     #expect(!delivery.wasSent(1))
     try end(1, id, "And goodbye.")
     #expect(controller.field.before == "Hello and goodbye.")
+    #expect(delivery.preview == nil)
     try await aMoment()
     #expect(journal.waiting().isEmpty)
     _ = begin(2)
     #expect(delivery.preview == nil, "the words of the last dictation stand beside the next one")
   }
 
-  /// The text needs a moment, and the operator looks at the field already.
-  @Test func aStopTypesWhatThePreviewShows() async throws {
+  @Test func stoppingAPreviewWritesOnlyTheFinalText() async throws {
     controller.field.before = "Hello"
+    controller.field.selected = "there"
     let id = begin(1, showsPreview: true)
     hear(1, id, "And good", "And good buy", "And good buy")
     delivery.stopped(1)
-    #expect(controller.field.before == "Hello and good buy")
+    #expect(delivery.preview == nil)
     hear(1, id, "And goodbye", "And goodbye")  // from a read that had begun before
+    #expect(controller.field.before == "Hello")
+    #expect(controller.field.selected == "there")
     try end(1, id, "And goodbye.")
     #expect(controller.field.before == "Hello and goodbye.")
+    #expect(controller.field.selected == nil)
     try await aMoment()
     #expect(journal.waiting().isEmpty)
   }
 
-  /// iOS can end the keyboard before the text is there. The next one completes it.
-  @Test func whatAStopHasTypedIsCompletedLater() throws {
+  @Test func aPreviewInterruptedAfterStopIsOfferedInFull() throws {
     let id = begin(1, showsPreview: true)
     hear(1, id, "See you", "See you")
     delivery.stopped(1)
-    #expect(controller.field.before == "See you")
+    #expect(controller.field.before == "")
     let next = Delivery(events: Events(process: "test", in: folder), journal: journal) { [controller] in controller }
     try store("See you tomorrow.", id)
     next.refresh()
+    #expect(controller.field.before == "")
+    #expect(next.offer == Delivery.Offer(id: id, text: "See you tomorrow."))
+    next.insert()
     #expect(controller.field.before == "See you tomorrow.")
+  }
+
+  @Test func aLateGuessCannotFollowTheCursorAfterStop() throws {
+    let id = begin(1)
+    hear(1, id, "See you", "See you")
+    delivery.stopped(1)
+    controller.field.number = UUID()
+    controller.field.before = ""
+    hear(1, id, "See you soon", "See you soon")
+    try end(1, id, "See you tomorrow.")
+    #expect(controller.field.before == "")
+    #expect(delivery.offer?.id == id)
+  }
+
+  @Test(arguments: [nil, "previous selection"] as [String?])
+  func aSelectionMadeAfterStopIsNeverOverwritten(previous: String?) throws {
+    controller.field.selected = previous
+    let id = begin(1, showsPreview: true)
+    hear(1, id, "Yes", "Yes")
+    delivery.stopped(1)
+    controller.field.selected = "new selection"
+    try end(1, id, "Yes.")
+    #expect(controller.field.selected == "new selection")
+    #expect(controller.field.before.isEmpty)
+    #expect(delivery.offer?.text == "Yes.")
+  }
+
+  @Test func movingTheSelectionToAnIdenticalWordAfterStopDoesNotReplaceIt() throws {
+    controller.field.before = "A "
+    controller.field.selected = "name"
+    controller.field.after = " B name"
+    let id = begin(1, showsPreview: true)
+    delivery.stopped(1)
+    controller.field.before = "A name B "
+    controller.field.after = ""
+    try end(1, id, "Alice")
+    #expect(controller.field.selected == "name")
+    #expect(delivery.offer?.text == "Alice")
+  }
+
+  @Test func leavingDuringTheInitialFieldSwapCannotRedirectTheFinalText() throws {
+    delivery.fieldWillChange(of: controller)
+    let id = begin(1, showsPreview: true)
+    delivery.stopped(1)
+    delivery.left()
+    controller.field.number = UUID()
+    delivery.fieldDidChange(of: controller)
+    try end(1, id, "Private words.")
+    #expect(controller.field.before == "")
+    #expect(delivery.offer?.text == "Private words.")
+  }
+
+  @Test func switchingFieldsAfterStoppingAPreviewLeavesAnOffer() throws {
+    let id = begin(1, showsPreview: true)
+    delivery.stopped(1)
+    controller.field.number = UUID()
+    try end(1, id, "See you tomorrow.")
+    #expect(controller.field.before == "")
+    #expect(delivery.offer?.id == id)
   }
 
   /// Thrown away, and then an impatient tap.
@@ -417,7 +547,10 @@ struct DeliveryTests {
     let id = begin(1, showsPreview: true)
     hear(1, id, "And good", "And good")
     delivery.cancelled(1)
+    #expect(delivery.preview == nil)
+    hear(1, id, "And goodbye", "And goodbye")
     delivery.ended(1, .dropped)
+    #expect(delivery.preview == nil)
     #expect(controller.field.before == "Hello")
   }
 

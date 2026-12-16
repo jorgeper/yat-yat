@@ -106,6 +106,14 @@ final class DictationTests: KeyboardTestCase {
     let field = openEmptyField()
     try leaveWhileDictating(into: field, leaveApp)
     comeBack()
+    // Messages can give the same draft a new document identifier on return. Only a tap may
+    // complete it then. The button must offer exactly what is missing from this draft.
+    if messages.buttons["accept"].waitForExistence(timeout: 5) {
+      let standing = words(field.value as? String ?? "")
+      XCTAssertFalse(standing.isEmpty)
+      let ending = acceptOffer(in: messages)
+      XCTAssertEqual(standing + " " + ending, spoken)
+    }
     waitForWords(spoken, in: field)
     expectNoOffer(in: messages)
   }

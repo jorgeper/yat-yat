@@ -86,8 +86,22 @@ public final class Journal: Sendable {
     try? JSONEncoder().encode(typing).write(to: url(id, .typing), options: .atomic)
   }
 
+  // Only the original writer knows how long the recording should have been. Mark the file
+  // itself so that even a read-only journal directory cannot make it eligible for recovery.
+  private static let incomplete = "com.yatyat.incomplete"
+
+  func setAsideIncompleteSound(_ id: UUID) throws {
+    let file = try url(id, .sound)
+    guard setxattr(file.path, Self.incomplete, nil, 0, 0, 0) == 0 else { throw Errno(rawValue: errno) }
+  }
+
+  private func isIncomplete(_ id: UUID) -> Bool {
+    guard let file = try? url(id, .sound) else { return false }
+    return getxattr(file.path, Self.incomplete, nil, 0, 0, 0) >= 0
+  }
+
   /// Nobody has read the sound yet, and the operator has not discarded it.
-  public func needsText(_ id: UUID) -> Bool { !exists(id, .text) && !exists(id, .done) }
+  public func needsText(_ id: UUID) -> Bool { !exists(id, .text) && !exists(id, .done) && !isIncomplete(id) }
 
   /// False if another process was first. Its text stays, or is finished already.
   @discardableResult
@@ -98,8 +112,14 @@ public final class Journal: Sendable {
     // The text must appear in one step: the sound beside it counts as read from then on, and is deleted.
     let isFirst = renamex_np(draft.path, place.path, UInt32(RENAME_EXCL)) == 0
     guard isFirst || errno == EEXIST else { throw Errno(rawValue: errno) }
-    remove(id, .sound)
-    return isFirst && !exists(id, .done)
+    let incomplete = isIncomplete(id)
+    if !incomplete || exists(id, .done) { remove(id, .sound) }
+    guard isFirst else { return false }
+    if exists(id, .done) || incomplete {
+      remove(id, .text)  // the process woke up after another had finished or detected a truncated file
+      return false
+    }
+    return true
   }
 
   /// True for one caller only, who may insert the text without asking the operator. Never true once it is finished.
@@ -118,7 +138,7 @@ public final class Journal: Sendable {
   /// Texts that are stored and not finished, oldest first.
   public func waiting() -> [Entry] {
     // First the marks, then the texts. `cleanUp` deletes them the other way round, perhaps at this moment.
-    dictations(with: .text).filter { !exists($0, .done) }.compactMap { id in
+    dictations(with: .text).filter { !exists($0, .done) && !isIncomplete($0) }.compactMap { id in
       guard let text: Text = content(id, .text) else { return nil }
       return Entry(id: id, text: text.text, date: text.date, isClaimed: exists(id, .claim), typing: content(id, .typing))
     }
@@ -135,15 +155,24 @@ public final class Journal: Sendable {
   /// Deletes what is older than seven days, and all but the newest 50 texts.
   public func cleanUp(now: Date = .now) {
     // Sound can remain beside a text if its process was ended, or was frozen and went on writing.
-    for id in dictations(with: .sound) where !needsText(id) { remove(id, .sound) }
+    let weekAgo = now - 7 * 86_400
+    var old: [UUID] = []
+    for id in dictations(with: .sound) {
+      if exists(id, .done) {
+        remove(id, .sound)
+      } else if exists(id, .text), !isIncomplete(id) {
+        remove(id, .sound)
+      } else if isIncomplete(id), dates(id, .sound).created < weekAgo {
+        old.append(id)
+      }
+    }
     // A text can come after its mark, from a process that was frozen. The mark stays and turns away the next one.
     for kind in [Kind.text, .typing, .claim] { for id in dictations(with: kind) where exists(id, .done) { remove(id, kind) } }
     let all = waiting()
     for text in all.dropLast(50) { remove(text.id, .text) }
 
-    let weekAgo = now - 7 * 86_400
     // Sound and texts count from the start of the dictation: every attempt to read sound renews its file.
-    var old = all.filter { $0.date < weekAgo }.map(\.id)
+    old += all.filter { $0.date < weekAgo }.map(\.id)
     old += leftOver(now: now).filter { dates($0, .sound).created < weekAgo }
     for kind in Kind.allCases { old += dictations(with: kind).filter { dates($0, kind).touched < weekAgo } }
     // The sound goes first and the mark last, so that nothing finished comes back if this process ends in between.

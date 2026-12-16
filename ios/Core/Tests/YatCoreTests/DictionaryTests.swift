@@ -3,9 +3,23 @@ import Testing
 
 @testable import YatCore
 
-/// The dictionary builds a pattern from what the operator types. This compares it with a plain search, letter by letter,
-/// for 4,000 entries that are full of signs.
 struct DictionaryTests {
+  /// Every entry is short and valid. Together they would double the word count at each step.
+  @Test func runawayReplacementsLeaveTheDictatedWordsIntact() {
+    let rules = (1...14).map { Cleanup.Entry(heard: "w\($0)", written: "w\($0 + 1) w\($0 + 1)") }
+    let text = "Keep w1 and everything after it."
+    let unchanged = Cleanup(dictionary: rules).clean(text) == text
+    #expect(unchanged)
+  }
+
+  @Test func aLongDictationCanStillUseTheDictionary() {
+    let cleanup = Cleanup(dictionary: [.init(heard: "yatyat", written: "Yat Yat")])
+    let start = String(repeating: "A sentence. ", count: 2_000)
+    #expect(cleanup.clean(start + "Try yatyat.") == start + "Try Yat Yat.")
+  }
+
+  /// The dictionary builds a pattern from what the operator types. Compare it with a plain search, letter by letter,
+  /// for 4,000 entries that are full of signs.
   @Test func noSignHasASpecialMeaning() {
     var random = SystemRandomNumberGenerator()
     let signs = Array("ab ÄäßöÉé1.$\\()[]{}*+?^|-/_&'\"\\E\\Q\n#€").map(String.init)

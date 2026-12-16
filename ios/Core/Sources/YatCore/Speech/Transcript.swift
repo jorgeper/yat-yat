@@ -36,7 +36,7 @@ public struct Transcript: Sendable {
   }
 
   /// After a read that throws, all sound that has no words yet is still there, and the next call reads it.
-  private mutating func closeFullWindows(with reader: any SpeechReader) throws {
+  mutating func closeFullWindows(with reader: any SpeechReader) throws {
     while let cut = Window.cut(in: open[...]) {
       // For the model, every sound is a text of its own, with a capital letter at its start and a full stop at its end.
       // Only a read that goes on behind the cut knows how the two words there are written.

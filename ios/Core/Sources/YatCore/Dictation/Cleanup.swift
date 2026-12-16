@@ -115,17 +115,35 @@ public struct Cleanup: Equatable, Sendable {
   }
 
   /// Whole words only, in any capital letters. Both texts are escaped, so no sign in them has a special meaning.
-  private func spelled(_ text: String) -> String {
-    dictionary.prefix(Self.mostEntries).reduce(text) { text, entry in
+  private func spelled(_ original: String) -> String {
+    guard !dictionary.isEmpty else { return original }
+    // Later entries can multiply every word an earlier one wrote. Allow 16K extra UTF-16 units for
+    // the whole dictionary. Check before allocating each result, and keep the original on overflow.
+    let limit = original.utf16.count + 16_384
+    var text = original
+    for entry in dictionary.prefix(Self.mostEntries) {
       let heard = entry.heard.trimmingCharacters(in: .whitespaces)
       guard let first = heard.first, let last = heard.last, max(heard.count, entry.written.count) <= Self.mostCharacters
-      else { return text }
+      else { continue }
       // At a sign there is no border of a word: "c++" is also found in front of a space.
       let border: (Character) -> String = { $0.isLetter || $0.isNumber ? "\\b" : "" }
-      return text.replacingOccurrences(
-        of: border(first) + NSRegularExpression.escapedPattern(for: heard) + border(last),
-        with: NSRegularExpression.escapedTemplate(for: entry.written), options: [.regularExpression, .caseInsensitive])
+      let pattern = border(first) + NSRegularExpression.escapedPattern(for: heard) + border(last)
+      guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+      let range = NSRange(location: 0, length: text.utf16.count)
+      let written = entry.written.utf16.count
+      var length = range.length, found = false
+      regex.enumerateMatches(in: text, range: range) { match, _, stop in
+        guard let match else { return }
+        found = true
+        length += written - match.range.length
+        if length > limit { stop.pointee = true }
+      }
+      guard length <= limit else { return original }
+      if found {
+        text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: NSRegularExpression.escapedTemplate(for: entry.written))
+      }
     }
+    return text
   }
 }
 

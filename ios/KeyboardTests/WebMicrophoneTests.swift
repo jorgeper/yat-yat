@@ -149,6 +149,86 @@ final class WebMicrophoneTests {
     try await until { hasEnded }
   }
 
+  /// A view can still have a window after iOS says its app is in the background.
+  @Test func leavingWhileCheckingPermissionCancelsPreparation() async throws {
+    var resume: CheckedContinuation<Void, Never>?
+    var checked = false
+    mayBeReady = true
+    obstacle = {
+      await withCheckedContinuation { resume = $0 }
+      checked = true
+      return nil
+    }
+    try await until { microphone.page == .ready && resume != nil }
+    microphone.rest()
+    resume?.resume()
+    try await until { checked }
+    #expect(try await page?.evaluateJavaScript("spare === null && streams.length === 0") as? Bool == true)
+  }
+
+  /// A stalled page never reports that its spare has closed.
+  @Test func leavingStopsSignsOfLifeEvenWhenPreparationHangs() async throws {
+    mayBeReady = true
+    addition = "let beats = 0; signOfLife = () => beats++; prepare = () => {}"
+    try await until { microphone.page == .ready }
+    let page = try #require(page)
+    for _ in 0..<100 {
+      if try await page.evaluateJavaScript("beats") as? Int ?? 0 > 0 { break }
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let before = try #require(try await page.evaluateJavaScript("beats") as? Int)
+    try #require(before > 0)
+    microphone.rest()
+    try await Task.sleep(for: .milliseconds(1_200))
+    #expect(try await page.evaluateJavaScript("beats") as? Int == before)
+  }
+
+  /// If the spare fails after a stop, there is no one left to open another microphone for.
+  @Test func stoppingWhileASpareOpensDoesNotRetry() async throws {
+    try await until { microphone.page == .ready }
+    let attempts = try await page?.callAsyncJavaScript(
+      """
+      let attempts = 0
+      navigator.mediaDevices.getUserMedia = async () => { attempts++; throw Error() }
+      prepare(10)
+      const started = startRecording(1, 0)
+      stopRecording(1)
+      await started
+      return attempts
+      """, in: nil, contentWorld: .page)
+    #expect(attempts as? Int == 1)
+  }
+
+  /// Failure can come after WebKit has opened the microphone. Keep the page to check that the stream was closed.
+  @Test func disconnectsTheMicrophoneIfAudioSetupFails() async throws {
+    try await until { microphone.page == .ready }
+    let released = try await page?.callAsyncJavaScript(
+      """
+      AudioContext.prototype.createScriptProcessor = () => { throw Error() }
+      await startRecording(1, 0)
+      return streams.length === 1 && streams[0].getAudioTracks()[0].readyState === 'ended'
+      """, in: nil, contentWorld: .page)
+    #expect(released as? Bool == true)
+    #expect(try await page?.evaluateJavaScript("opening === null") as? Bool == true)
+  }
+
+  @Test func leavingDuringAudioSetupReleasesTheScreenAndTheMicrophone() async throws {
+    addition = """
+      let releases = 0
+      const lock = {release: async () => releases++}
+      Object.defineProperty(navigator, 'wakeLock', {value: {request: async () => lock}})
+      AudioContext.prototype.resume = () => new Promise(() => {})
+      """
+    microphone.start(1)
+    try await until { page?.microphoneCaptureState == .active }
+    let page = try #require(page)
+    microphone.stop(1)
+    microphone.rest()
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try await page.evaluateJavaScript("releases === 1 && opening === null") as? Bool == true)
+    #expect(try await page.evaluateJavaScript("streams[0].getAudioTracks()[0].readyState") as? String == "ended")
+  }
+
   @Test func doesNotStayReadyForLong() async throws {
     mayBeReady = true
     addition = "const early = prepare, begin = startRecording; prepare = () => early(1); startRecording = n => begin(n, 1)"

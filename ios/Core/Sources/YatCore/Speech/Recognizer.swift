@@ -24,6 +24,12 @@ public actor Recognizer {
     return try transcripts[id]!.guess(with: loadedReader())
   }
 
+  /// Catch up without guessing at the unfinished window. Each failed batch stays here for a single retry.
+  func advance(_ id: UUID, adding sound: [Float]) throws {
+    transcripts[id, default: Transcript()].append(sound)
+    try transcripts[id]!.closeFullWindows(with: loadedReader())
+  }
+
   /// Adds the last sound and returns the whole text. After an error, call it again without new sound.
   public func finish(_ id: UUID, adding sound: [Float]) throws -> String {
     transcripts[id, default: Transcript()].append(sound)

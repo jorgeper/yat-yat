@@ -8,7 +8,7 @@
 // now, 0 for none. Opening a microphone takes up to two seconds, so `wanted` is checked after each wait.
 let wanted = 0
 let current = null       // {n, screen, heard, stream, context, node}
-let opening = null       // {stream, context}: what `startRecording` has opened so far
+let opening = null       // {n, screen, parts}: what `startRecording` has acquired so far
 let spare = null         // {parts, opened}: a microphone that is open before anybody needs it, or a promise of it
 let readiness = 0        // how many seconds, and 0 for not at all
 let lastSignOfLife = 0
@@ -37,14 +37,14 @@ async function openMicrophone(parts) {
     parts.context = new AudioContext()
     await parts.context.resume()
     check()
+    parts.node = parts.context.createScriptProcessor(2048, 1, 1)
+    parts.context.createMediaStreamSource(parts.stream).connect(parts.node)
+    parts.node.connect(parts.context.destination)
+    return parts
   } catch (error) {
     release(parts)
     throw error
   }
-  parts.node = parts.context.createScriptProcessor(2048, 1, 1)
-  parts.context.createMediaStreamSource(parts.stream).connect(parts.node)
-  parts.node.connect(parts.context.destination)
-  return parts
 }
 
 // Opens the microphone when the keyboard appears, and keeps it open for a while after each recording. What it hears
@@ -76,14 +76,25 @@ function drop(microphone) {
 function rest() {
   readiness = 0
   drop(spare)
+  abandonOpening()
+}
+
+// A suspended AudioContext may never resume. Release its stream and screen lock without waiting for it.
+function abandonOpening() {
+  if (!opening) return
+  const {n, screen, parts} = opening
+  opening = null
+  wanted = 0
+  if (parts) release(parts)
+  release({screen})
+  send('closed', n, {reason: 'stopped while opening'})
 }
 
 // The spare microphone, if it still works. A call can have taken it.
 async function takeSpare() {
   if (!spare) return {}
-  const {parts, opened} = spare
+  const {opened} = spare
   spare = null
-  opening = parts
   send('spare', 0, {isThere: false})
   const microphone = await opened.catch(() => null)
   if (!microphone) return {}
@@ -97,6 +108,7 @@ async function takeSpare() {
 // `seconds`: how long the microphone stays open after the recording.
 async function startRecording(n, seconds) {
   const began = performance.now()
+  abandonOpening()
   wanted = n
   readiness = seconds
   signOfLife()
@@ -104,17 +116,21 @@ async function startRecording(n, seconds) {
   // Keeps the screen on. A second later, iOS no longer sees the tap behind this and refuses it.
   const screen = navigator.wakeLock?.request('screen')
   screen?.then(() => send('screen', n, {staysOn: true}), error => send('screen', n, {staysOn: false, reason: error.name}))
+  const attempt = opening = {n, screen, parts: spare?.parts}
   let microphone, trouble, wasPrepared
   try {
     ({microphone, trouble} = await takeSpare())
     wasPrepared = !!microphone
-    microphone ??= await openMicrophone(opening = {})
+    if (!microphone && wanted === n && opening === attempt) microphone = await openMicrophone(attempt.parts = {})
   } catch (error) {
-    if (wanted === n) wanted = 0
+    if (opening !== attempt) return
+    opening = null
+    wanted = 0
     release({screen})
     return send('failed', n, {reason: error.name})
   }
-  if (opening === microphone) opening = null
+  if (opening !== attempt) return
+  opening = null
   if (wanted !== n) {
     release({...microphone, screen})
     return send('closed', n, {reason: 'stopped while opening'})
@@ -190,7 +206,6 @@ setInterval(() => {
   if (performance.now() - lastSignOfLife < 3000) return
   wanted = 0
   rest()
-  if (opening) release(opening)
   if (current) close(current, 'no sign of life')
 }, 250)
 </script>

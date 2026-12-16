@@ -33,9 +33,14 @@ extension Status {
       return Status(recording: .listening(since: center.listeningSince ?? .now), notice: gettingReady(writer), isMoving: isLoading(writer))
     case .interrupted: return Status(recording: .paused, notice: "Paused. Microphone in use")
     case .ready, .stopping, .refused:  // who has stopped wants the keys back, and the text is there in a blink
-      if let missing { return Status(missing: missing, isMoving: true) }
-      if case .refused(let failure) = center.phase { return Status(key: problem(failure)) }
-      var status = ready(writer, delivery)
+      var status: Status
+      if delivery.note == .unsaved {
+        status = Status(key: .init(message: "Couldn’t save audio", detail: "Check available storage"))
+      } else {
+        if let missing { return Status(missing: missing, isMoving: true) }
+        if case .refused(let failure) = center.phase { return Status(key: problem(failure)) }
+        status = ready(writer, delivery)
+      }
       if center.phase == .ready { status.offer = delivery.offer?.text }
       return status
     }
@@ -52,7 +57,7 @@ extension Status {
     return switch delivery.note {
     case .nothingHeard: Status(key: .init(message: "Nothing heard"))
     case .failed: Status(key: .init(detail: "No text yet, trying again"))
-    case nil: Status()
+    case nil, .unsaved: Status()
     }
   }
 

@@ -220,11 +220,17 @@ struct TranscriptTests {
     #expect(try other.finish(with: reader).hasPrefix("Yeah."), "this reader writes nothing for noise, so the test shows nothing")
   }
 
-  /// Somebody goes on so softly that it could be the room before, for longer than one window.
-  @Test func softWordsBehindACutAreRead() throws {
+  /// After a longer pause, the read across the cut hasn't heard any of the softer speech yet.
+  @Test(arguments: [0.0, 4, 20], [true, false]) func softWordsBehindACutAreRead(pause: Double, preview: Bool) throws {
     var transcript = Transcript()
-    transcript.append(FakeReader.sound(words: 18) + FakeReader.sound(words: 19...60).map { $0 / 10 })
+    transcript.append(FakeReader.sound(words: 18) + silence(pause) + FakeReader.sound(words: 19...60).map { $0 / 10 })
+    if preview { #expect(try transcript.guess(with: reader) == FakeReader.text(words: 60)) }
     #expect(try transcript.finish(with: reader) == FakeReader.text(words: 60))
+  }
+
+  @Test func aSingleQuietNoiseAfterAPauseDoesNotStartSpeech() {
+    let noise = [Float](repeating: 0.01, count: Sound.samples(0.5))
+    #expect(Sound.isSilent((silence(1) + noise + silence(1))[...], room: 0.02))
   }
 
   /// The second window holds a pause and a cough, and no word until its cut.

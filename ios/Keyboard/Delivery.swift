@@ -11,6 +11,7 @@ import YatCore
 final class Delivery {
   enum Note: Equatable {
     case nothingHeard
+    case unsaved
     case failed(String)
   }
 
@@ -33,14 +34,13 @@ final class Delivery {
   }
 
   private struct Dictation {
+    enum Mode { case direct, preview, stopped, cancelled }
     /// Where its newest words went, or where it began.
     var place: Place?
     var typing = Typing()
-    /// In the journal, once there are words.
-    var id: UUID?
-    /// Its words do not stand in the field yet.
-    var isPreviewed = false
-    var isCancelled = false
+    var mode: Mode
+    /// Compare selections without retaining the host's selected text or putting it in the journal.
+    var selectionAtStop: Int?
   }
 
   @ObservationIgnored private let events: Events
@@ -99,46 +99,50 @@ final class Delivery {
   // MARK: One dictation
 
   func began(_ number: Int, showsPreview: Bool) {
-    dictations[number] = Dictation(isPreviewed: showsPreview)
+    dictations[number] = Dictation(mode: showsPreview ? .preview : .direct)
     preview = showsPreview ? LiveWords() : nil
     note = nil
-    whenReadable { [self] in dictations[number]?.place = here }
+    whenReadable { [self, visit] in
+      guard visit == self.visit else { return }
+      dictations[number]?.place = here
+    }
   }
 
   /// The newest guess goes to the cursor, wherever that is now.
   func heard(_ number: Int, _ id: UUID, _ words: String) {
-    if dictations[number]?.isPreviewed == true {
-      dictations[number]?.id = id
+    guard var dictation = dictations[number] else { return }
+    switch dictation.mode {
+    case .preview:
       if number == dictations.keys.max() { preview?.guess(words) }
       return
+    case .stopped, .cancelled: return
+    case .direct: break
     }
-    guard !isFieldChanging, let here, let field, var dictation = dictations[number], !dictation.isCancelled,
-      dictation.place?.visit == here.visit
-    else { return }
+    guard !isFieldChanging, let here, let field, dictation.place?.visit == here.visit else { return }
     let before = dictation.typing
-    let edit = dictation.typing.guess(words, in: field)
+    let edit = dictation.typing.guess(words, in: field, document: here.field)
     dictation.place = here
     dictations[number] = dictation
     if dictation.typing != before { journal.note(dictation.typing, of: id) }
     apply(edit)
   }
 
-  /// The operator is done. What the preview shows goes into the field at once, and the whole text completes it in a moment.
+  /// Freeze the destination. The preview stays out of the field even if a late guess arrives before the final text.
   func stopped(_ number: Int) {
-    guard !isFieldChanging, let here, let field, let preview, !preview.isEmpty, number == dictations.keys.max(),
-      var dictation = dictations[number], let id = dictation.id, dictation.isPreviewed, !dictation.isCancelled,
-      dictation.place?.visit == here.visit
-    else { return }
-    let edit = dictation.typing.finish("\(preview.settled) \(preview.open)", in: field)
-    (dictation.isPreviewed, dictation.place) = (false, here)
+    guard var dictation = dictations[number], dictation.mode != .cancelled else { return }
+    if !isFieldChanging, dictation.place?.visit == visit {
+      if dictation.mode == .preview { dictation.place = here }
+      if dictation.place == here { dictation.selectionAtStop = selection }
+    }
+    dictation.mode = .stopped
     dictations[number] = dictation
-    journal.note(dictation.typing, of: id)
-    apply(edit)
+    if number == dictations.keys.max() { preview = nil }
   }
 
   /// The operator does not want the words. They leave the field at once.
   func cancelled(_ number: Int) {
-    dictations[number]?.isCancelled = true
+    dictations[number]?.mode = .cancelled
+    if number == dictations.keys.max() { preview = nil }
     whenReadable { [self] in
       guard var dictation = dictations[number], dictation.place == here, let field else { return }
       let edit = dictation.typing.takeBack(from: field)
@@ -147,14 +151,18 @@ final class Delivery {
     }
   }
 
-  func ended(_ number: Int, _ outcome: Writer.Outcome) { whenReadable { [self] in end(number, outcome) } }
+  func ended(_ number: Int, _ outcome: Writer.Outcome) {
+    if number == dictations.keys.max() { preview = nil }
+    whenReadable { [self] in end(number, outcome) }
+  }
 
   private func end(_ number: Int, _ outcome: Writer.Outcome) {
     var dictation = dictations.removeValue(forKey: number)
     // After a preview, no field has any of the words yet. So they belong where the cursor is now.
-    let isHere = here != nil && (dictation?.isPreviewed == true ? dictation?.place?.visit == visit : dictation?.place == here)
+    let isHere = here != nil && (dictation?.mode == .preview ? dictation?.place?.visit == visit : dictation?.place == here)
+      && (dictation?.mode != .stopped || dictation?.selectionAtStop == selection)
     switch outcome {
-    case .text(let id, _) where dictation?.isCancelled == true:
+    case .text(let id, _) where dictation?.mode == .cancelled:
       journal.finish(id)  // ✕ came a moment after the dictation had ended by itself
     case .text(let id, let text):
       note = nil  // perhaps it is the text that could not be read before
@@ -172,6 +180,8 @@ final class Delivery {
       if dictation?.place?.visit == visit { showNothingHeard() }
     case .dropped:
       break
+    case .unsaved:
+      note = .unsaved
     case .failed(let error):
       note = .failed("\(error)")
     }
@@ -189,7 +199,7 @@ final class Delivery {
 
   /// Whether the app has sent the words of this dictation. Another field that is empty is only another place.
   func wasSent(_ number: Int) -> Bool {
-    guard !isFieldChanging, let field, dictations[number]?.place == here else { return false }
+    guard dictations[number]?.mode == .direct, !isFieldChanging, let field, dictations[number]?.place == here else { return false }
     return dictations[number]?.typing.wasSent(from: field) == true
   }
 
@@ -221,15 +231,17 @@ final class Delivery {
   func refresh() {
     let texts = journal.waiting().filter { !arriving.contains($0.id) }
     // Not while somebody speaks: a new message can begin with the same words as the one that waits.
-    if !texts.isEmpty, dictations.isEmpty, !isFieldChanging, let field {
+    var destination: Insertion.Field?
+    if !texts.isEmpty, dictations.isEmpty, !isFieldChanging, let here, let field {
+      destination = field
       for text in texts {
-        guard let typing = text.typing?.reopened(in: field), journal.claim(text.id) else { continue }
+        guard let typing = text.typing?.reopened(in: field, document: here.field), journal.claim(text.id) else { continue }
         events.log("text.completed")
         return complete(text.id, text.text, typing)
       }
     }
     let offers = texts.lazy.compactMap { text in
-      (text.typing ?? Typing()).missing(of: text.text).map { Offer(id: text.id, text: $0) }
+      (text.typing ?? Typing()).missing(of: text.text, in: destination).map { Offer(id: text.id, text: $0) }
     }
     if offer != offers.first { offer = offers.first }
   }
@@ -258,6 +270,16 @@ final class Delivery {
     guard let proxy = controller()?.textDocumentProxy else { return nil }
     // Some apps have no number, and reading it as a Swift property would then end the keyboard.
     return Place(visit: visit, field: (proxy as? NSObject)?.value(forKey: "documentIdentifier") as? UUID)
+  }
+
+  private var selection: Int? {
+    guard let proxy = controller()?.textDocumentProxy, let text = proxy.selectedText, !text.isEmpty else { return nil }
+    // The same word can be selected twice in different parts of the same field.
+    var location = Hasher()
+    location.combine(proxy.documentContextBeforeInput)
+    location.combine(text)
+    location.combine(proxy.documentContextAfterInput)
+    return location.finalize()
   }
 
   private var field: Insertion.Field? {

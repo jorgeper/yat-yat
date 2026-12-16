@@ -24,6 +24,8 @@ public final class Writer {
     case nothingHeard
     /// The operator did not want it, or another process has read it while iOS had frozen this one.
     case dropped
+    /// Some audio could not be saved. Only an earlier, saved portion can be recovered.
+    case unsaved
     /// Its sound stays in the journal, and `readLeftOver` tries again.
     case failed(any Error)
   }
@@ -43,8 +45,8 @@ public final class Writer {
   /// So much new sound is worth another guess. A read takes 0.1 s on an iPhone.
   private static let step = Sound.samples(0.3)
   private static let first = Sound.samples(0.6)
-  /// After waiting for the model, there can be more sound than fits into the memory of a keyboard.
-  private static let most = Sound.samples(60)
+  /// Only used when the journal cannot write. Recognition reads at most one model window at a time.
+  private static let unsavedLimit = Sound.samples(60)
   /// So long the end of a dictation waits for a journal that does not take it.
   @ObservationIgnored var patience = Duration.seconds(60)
 
@@ -60,6 +62,7 @@ public final class Writer {
     var loudest: Float = 0
     var slowestRead = Duration.zero
     var ended: ContinuousClock.Instant?
+    var previewsStopped = false
     /// Sound that the journal did not take yet, and why.
     var unsaved: [Float] = []
     var problem: (any Error)?
@@ -114,10 +117,18 @@ public final class Writer {
     add(Dictation(number: number, cleanup: choices.cleanup))
   }
 
+  /// Stop live edits immediately. The microphone can still send the last syllable before it closes.
+  func stopPreviews(_ number: Int) {
+    guard let last = dictations.indices.last, dictations[last].number == number else { return }
+    dictations[last].previewsStopped = true
+  }
+
+  var bufferFull: Bool { (dictations.last?.unsaved.count ?? 0) >= Self.unsavedLimit }
+
   public func add(_ samples: [Float], rate: Double, to number: Int) {
     guard let last = dictations.indices.last, dictations[last].number == number else { return }
     // When nothing can be kept for a minute, the rest is lost. The journal must not get sound with a hole.
-    guard dictations[last].unsaved.count < Self.most else { return }
+    guard !bufferFull else { return }
     let resampler = dictations[last].resampler ?? Resampler(from: rate)
     dictations[last].resampler = resampler
     dictations[last].unsaved += resampler.convert(samples)
@@ -146,6 +157,7 @@ public final class Writer {
     if !dictations[last].unsaved.isEmpty { save(last) }
     guard dictations[last].stored > 0 || dictations[last].problem != nil else { return end(dictations[last], .nothingHeard) }
     dictations[last].ended = .now
+    dictations[last].resampler = nil
     updateWait()
     read()
   }
@@ -174,7 +186,11 @@ public final class Writer {
     dictations.append(dictation)
     updateWait()
     modelGuard.began(.dictating)
-    if renewing == nil { renewing = Task { await renew() } }
+    if renewing == nil {
+      renewing = Task { [weak self] in
+        while !Task.isCancelled, self?.renew() == true { try? await Task.sleep(for: .seconds(1)) }
+      }
+    }
   }
 
   private func updateWait() {
@@ -183,20 +199,39 @@ public final class Writer {
   }
 
   /// Another process reads sound that nobody has touched for 10 s. This sound is not left behind, it only waits.
-  private func renew() async {
-    while !dictations.isEmpty {
-      for place in dictations.indices {
-        if dictations[place].ended != nil, !dictations[place].unsaved.isEmpty { save(place) }
-        journal.renew(dictations[place].id)
-      }
-      read()
-      try? await Task.sleep(for: .seconds(1))
+  private func renew() -> Bool {
+    guard !dictations.isEmpty else {
+      renewing = nil
+      return false
     }
-    renewing = nil
+    // The model can be loading or unavailable for minutes. Expire unsaved audio independently of it.
+    var expired: [Dictation] = []
+    for place in dictations.indices {
+      if let ended = dictations[place].ended, !dictations[place].unsaved.isEmpty {
+        save(place)
+        if let error = dictations[place].problem, ContinuousClock.now - ended >= patience {
+          log("text.failed", dictations[place], ["reason": .text("\(error)")])
+          expired.append(dictations[place])
+        }
+      }
+      journal.renew(dictations[place].id)
+    }
+    for dictation in expired {
+      let id = dictation.id
+      Task { [recognizer] in await recognizer.forget(id) }
+      end(dictation, journal.needsText(id) ? .unsaved : .dropped)
+    }
+    read()
+    return true
   }
 
   private func end(_ dictation: Dictation, _ outcome: Outcome) {
-    dictations.removeAll { $0.id == dictation.id }
+    guard let place = dictations.firstIndex(where: { $0.id == dictation.id }) else { return }
+    dictations.remove(at: place)
+    switch outcome {
+    case .failed: break  // keep the retry count for this file
+    default: tries[dictation.id] = nil
+    }
     updateWait()
     if case .text = outcome { modelGuard.completed(.dictating) } else { modelGuard.cancelled(.dictating) }
     onEnd(dictation.number, outcome)
@@ -207,64 +242,92 @@ public final class Writer {
   /// One read at a time, the oldest dictation first.
   private func read() {
     guard !isReading, model == .ready, let next = dictations.first else { return }
-    if let ended = next.ended {
-      // Without its end, the text would look whole. `renew` tries to save it once a second.
-      if !next.unsaved.isEmpty, ContinuousClock.now - ended < patience { return }
+    if next.ended != nil {
+      // Without its end, the text would look whole. `renew` retries the save or reports its failure.
+      guard next.unsaved.isEmpty else { return }
     } else {
       let isWorthIt = next.stored - next.read >= (next.read == 0 ? Self.first : Self.step)
-      guard isWorthIt, next.problem == nil, modelGuard.hasRoomForRead() else { return }
+      guard isWorthIt, !next.previewsStopped, next.problem == nil, modelGuard.hasRoomForRead() else { return }
     }
-    var sound: [Float] = []
-    do {
-      sound = try journal.sound(of: next.id, from: next.read, count: Self.most)
-    } catch {
-      dictations[0].problem = next.problem ?? error  // after a full storage, the missing file is not the reason
-    }
-    dictations[0].read += sound.count
-    dictations[0].loudest = max(next.loudest, Sound.loudestLevel(in: sound[...]))
     isReading = true
-    let dictation = dictations[0]
     Task {
-      if dictation.ended != nil, sound.count < Self.most {
-        await finish(dictation, adding: sound)
-      } else {
-        await guess(dictation, adding: sound)
+      // Stop may have arrived or a save may have failed since this task was queued.
+      if let current = dictations.first, current.id == next.id, current.ended == next.ended {
+        await readBatch(current)
       }
       isReading = false
       read()
     }
   }
 
-  private func guess(_ dictation: Dictation, adding sound: [Float]) async {
-    let start = ContinuousClock.now
-    let heard = try? await recognizer.guess(dictation.id, adding: sound)  // after an error, the sound is still there
-    let slowestRead = max(dictation.slowestRead, ContinuousClock.now - start)
-    let text = await Self.clean(heard ?? "", dictation.cleanup)
-    // Without a place, it was cancelled meanwhile.
-    guard let place = dictations.firstIndex(where: { $0.id == dictation.id }) else { return }
-    dictations[place].slowestRead = slowestRead
-    if !text.isEmpty { onGuess(dictation.number, dictation.id, text) }
+  /// Only the first dictation can be in the recognizer. A cancel can remove it at any suspension point.
+  private func readBatch(_ next: Dictation) async {
+    let id = next.id
+    do {
+      if let problem = next.problem { throw problem }
+      let sound = try journal.sound(of: id, from: next.read, count: Parakeet.maxSamples)
+      // An older process can wake up after the journal file was replaced. Never spin at EOF or publish a prefix.
+      if next.number != 0, sound.count < min(Parakeet.maxSamples, next.stored - next.read) {
+        // A preview error can be retried at Stop. Only the original writer knows the final length.
+        guard next.ended != nil else { throw CocoaError(.fileReadCorruptFile) }
+        // A frozen process may have appended to a new file after the real text was stored.
+        let incomplete = journal.needsText(id)
+        if incomplete { try journal.setAsideIncompleteSound(id) }
+        await recognizer.forget(id)
+        return end(next, incomplete ? .unsaved : .dropped)
+      }
+      dictations[0].read += sound.count
+      dictations[0].loudest = max(next.loudest, Sound.loudestLevel(in: sound[...]))
+      let dictation = dictations[0]
+      if dictation.ended == nil {
+        try await guess(dictation, adding: sound)
+      } else {
+        let isLast = dictation.number == 0 ? sound.count < Parakeet.maxSamples : dictation.read >= dictation.stored
+        if let heard = try await finalBatch(id, adding: sound, isLast: isLast) {
+          let text = await Self.clean(heard, dictation.cleanup)
+          guard dictations.first?.id == id else { return }
+          try deliver(text, heard: heard, for: dictation)
+        }
+      }
+    } catch {
+      await recognizer.forget(id)
+      guard dictations.first?.id == id else { return }
+      if next.ended == nil {
+        // Stop feeding a failing reader. Replay from the journal once the microphone has closed.
+        dictations[0].previewsStopped = true
+        dictations[0].read = 0
+      } else {
+        log("text.failed", dictations[0], ["reason": .text("\(error)")])
+        if !journal.needsText(id) { return end(next, .dropped) }
+        end(next, .failed(error))
+      }
+    }
   }
 
-  private func finish(_ dictation: Dictation, adding sound: [Float]) async {
-    let outcome: Outcome
-    do {
-      let heard = try await text(of: dictation, adding: sound)
-      let text = await Self.clean(heard, dictation.cleanup)
-      if text.isEmpty {
-        journal.finish(dictation.id)
-      } else if try journal.store(text, for: dictation.id) {
-        history.add(History.Entry(id: dictation.id, text: text, model: name))
-      }
-      let words = Self.words(text)
-      log("text.ready", dictation, ["words": .number(words), "cleaned": .number(Self.words(heard) - words)])  // never the words themselves
-      outcome = text.isEmpty ? .nothingHeard : .text(dictation.id, text)
-    } catch {
-      await recognizer.forget(dictation.id)
-      log("text.failed", dictation, ["reason": .text("\(error)")])
-      outcome = journal.needsText(dictation.id) ? .failed(error) : .dropped
+  private func guess(_ dictation: Dictation, adding sound: [Float]) async throws {
+    let start = ContinuousClock.now
+    let heard = try await recognizer.guess(dictation.id, adding: sound)
+    let slowestRead = max(dictation.slowestRead, ContinuousClock.now - start)
+    let text = await Self.clean(heard, dictation.cleanup)
+    guard dictations.first?.id == dictation.id else { return }
+    dictations[0].slowestRead = slowestRead
+    if dictations[0].ended == nil, !dictations[0].previewsStopped, !text.isEmpty {
+      onGuess(dictation.number, dictation.id, text)
     }
-    end(dictation, outcome)
+  }
+
+  /// Only the process that won the journal write may deliver the result.
+  private func deliver(_ text: String, heard: String, for dictation: Dictation) throws {
+    let id = dictation.id
+    guard try journal.store(text, for: id) else { return end(dictation, .dropped) }
+    if text.isEmpty {
+      journal.finish(id)
+    } else {
+      history.add(History.Entry(id: id, text: text, model: name))
+    }
+    let words = Self.words(text)
+    log("text.ready", dictation, ["words": .number(words), "cleaned": .number(Self.words(heard) - words)])
+    end(dictation, text.isEmpty ? .nothingHeard : .text(id, text))
   }
 
   /// Not on the main thread: an entry in the dictionary goes over the whole text.
@@ -272,18 +335,24 @@ public final class Writer {
 
   nonisolated private static func words(_ text: String) -> Double { Double(text.split(separator: " ").count) }
 
-  /// An error can be temporary, so it tries twice. After that, only loading the model again can help.
-  private func text(of dictation: Dictation, adding sound: [Float]) async throws -> String {
-    if let problem = dictation.problem { throw problem }
+  /// A failed read retains its input. Retry in place before fetching any more audio.
+  private func finalBatch(_ id: UUID, adding sound: [Float], isLast: Bool) async throws -> String? {
+    func consume(_ samples: [Float]) async throws -> String? {
+      if isLast { return try await recognizer.finish(id, adding: samples) }
+      try await recognizer.advance(id, adding: samples)
+      return nil
+    }
     do {
-      return try await recognizer.finish(dictation.id, adding: sound)
-    } catch {}
-    do {
-      return try await recognizer.finish(dictation.id, adding: [])
+      return try await consume(sound)
     } catch {
-      await recognizer.unload()
-      model = .unknown
-      throw error
+      guard dictations.first?.id == id else { throw error }
+      do {
+        return try await consume([])
+      } catch {
+        await recognizer.unload()
+        model = .unknown
+        throw error
+      }
     }
   }
 

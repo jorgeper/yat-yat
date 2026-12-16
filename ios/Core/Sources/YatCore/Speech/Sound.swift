@@ -21,7 +21,18 @@ public enum Sound {
   ///
   /// `room` is how loud the pauses were before. For the noise of a room, Parakeet has written a whole sentence in Spanish.
   static func isSilent(_ sound: ArraySlice<Float>, room: Float = 0) -> Bool {
-    sound.count < samples(0.3) || loudestLevel(in: sound) < max(0.0013, room)
+    guard sound.count >= samples(0.3) else { return true }
+    let levels = levels(of: sound, every: samples(0.1))
+    let floor: Float = 0.0013
+    guard let peak = levels.max(), peak >= floor else { return true }
+    guard peak < room else { return false }
+
+    // A loud voice before a long pause can put the old room estimate above every word that follows.
+    // Listen again for two distinct sounds with a quiet gap. Steady noise and a single bump still stay out.
+    let audible = max(floor, peak / 2)
+    guard let first = levels.firstIndex(where: { $0 >= audible }), let last = levels.lastIndex(where: { $0 >= audible })
+    else { return true }
+    return !levels[first...last].contains { $0 <= peak / 5 }
   }
 
   /// Of any 100 ms. A single loud sample, such as a click, counts little.
