@@ -7,6 +7,8 @@ Fast, fully-local voice dictation for macOS and Windows. Press a hotkey
 anywhere, talk, press it again — clean transcribed text lands at your cursor in
 whatever app has focus.
 
+**iOS** — [Build and try the Yat Yat dictation keyboard on your Mac or iPhone](ios/README.md).
+
 - **Fully local.** Audio capture, speech-to-text, and cleanup all run on your
   machine. No cloud STT, no telemetry, no automatic update pings — ever. The
   only network operations are (a) one-time model downloads you start yourself,

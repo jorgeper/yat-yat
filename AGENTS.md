@@ -4,6 +4,8 @@ Operating rules for coding agents in this repo. CLAUDE.md is the primary
 project guide (workflow, commands, architecture, traps); this file holds
 rules learned in operation that CLAUDE.md doesn't cover.
 
+For the iPhone keyboard, follow [ios/AGENTS.md](ios/AGENTS.md) for local builds, signing and tests.
+
 ## Writing /goal launcher commands (GOAL<N>.md)
 
 - **The /goal condition is capped at 4000 characters** — the launcher
