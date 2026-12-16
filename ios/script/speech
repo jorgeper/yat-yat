@@ -1,0 +1,21 @@
+#!/bin/bash
+# Measures the speech model on recordings: word errors, live text and memory. Fails above the limits in the design.
+# usage: script/speech [--all] [model]    Without --all, it takes every tenth recording, and allows a little more.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
+every=10 limit=2.5  # v3 has 2.26 % there, and 2.11 % in all recordings
+if [ "${1:-}" = --all ]; then every=1 limit=2.3; shift; fi
+model=Models/${1:-v3}
+for needed in "$model" Recordings/clips.tsv Recordings/long.tsv Recordings/german.tsv; do
+  if [ ! -e "$needed" ]; then echo "error: $needed is missing. script/fetch gets it." >&2; exit 1; fi
+done
+
+swift build --quiet -c release --package-path Core --build-path build/core --product yat
+failed=0
+yat() { build/core/release/yat "$@" || failed=1; }  # the other results are worth knowing, too
+yat score "$model" Recordings/clips.tsv $limit $every
+yat score "$model" Recordings/long.tsv 2.0 $every
+yat score "$model" Recordings/german.tsv 5.2  # 3 of 58 words
+yat replay "$model" Recordings/long.tsv $((every * 2))
+exit $failed

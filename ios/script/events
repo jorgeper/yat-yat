@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Fetches the events of app and keyboard from the connected iPhone, and answers the questions in the design document
+that they can answer.
+
+usage: script/events [--folder <folder with event files>]
+"""
+import json
+import os
+import pathlib
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+NEEDED_MEMORY = 131  # MB, for the speech model. See Q3 in the design
+
+
+def fetch():
+    phone = subprocess.run([ROOT / "script/iphone"], stdout=subprocess.PIPE, text=True)
+    if phone.returncode:
+        sys.exit(phone.returncode)
+    app = ROOT / "build/derived/Build/Products/Release-iphoneos/YatYat.app/Info.plist"
+    if not app.exists():
+        sys.exit("error: run script/device first. It builds and installs the app whose events this fetches.")
+    folder = ROOT / "build/events" / time.strftime("%Y-%m-%d %H.%M.%S")
+    folder.mkdir(parents=True)
+    copied = subprocess.run(
+        ["xcrun", "devicectl", "device", "copy", "from", "--quiet", "--device", phone.stdout.strip(),
+         "--domain-type", "appGroupDataContainer", "--domain-identifier", plistlib.loads(app.read_bytes())["SharedFolder"],
+         "--source", "Library/events", "--destination", folder],
+        env={"DEVELOPER_DIR": "/Applications/Xcode.app/Contents/Developer", **os.environ})
+    if copied.returncode:
+        shutil.rmtree(folder)
+        sys.exit("error: the iPhone gave no events. Is it unlocked, and was the app opened?")
+    return folder
+
+
+def read(folder, process):
+    """The events of one process, oldest first. Skips what is unreadable, such as a line that did not fit on a full phone."""
+    events = []
+    for name in (f"{process}.old.jsonl", f"{process}.jsonl"):
+        for file in pathlib.Path(folder).rglob(name):
+            for line in file.read_bytes().splitlines():
+                try:
+                    events.append(json.loads(line))
+                except ValueError:
+                    print(f"error: unreadable line in {file}: {line[:80]!r}", file=sys.stderr)
+    return events
+
+
+def can_it_hear(events):
+    """A microphone that is open before the tap hears at once. To open one, iOS needs up to a second."""
+    first, was_ready, useless = {True: [], False: []}, False, []
+    for e in events:
+        if e["event"] == "mic.start":
+            was_ready = False
+        elif e["event"] == "web.opened":
+            was_ready = e.get("was_prepared", False)
+            useless += [e["trouble"]] if "trouble" in e else []
+        elif e["event"] == "mic.first_sound":
+            first[was_ready].append(e)
+    failed = [e["reason"] for e in events if e["event"] == "mic.failed"]
+    tries = sum(e["event"] == "mic.retry" for e in events)
+    early = sum(e["event"] == "web.prepared" for e in events)
+    return (f"first sound with an open microphone after {numbers(first[True][-10:], 'ms')} ms, wanted under 100. "
+            f"With one opened at the tap after {numbers(first[False][-10:], 'ms')} ms, wanted under 1,200. "
+            f"Opened before a tap: {early} times, used: {len(first[True])}, useless: {', '.join(useless) or 'never'}. "
+            f"Second tries: {tries}. Failed: {', '.join(failed) or 'none'}")
+
+
+def does_sound_get_lost(events):
+    closed = [e for e in events if e["event"] == "web.closed" and "missing" in e][-6:]
+    return f"missing {numbers(closed, 'missing')} ms, empty blocks {numbers(closed, 'empty')} of {numbers(closed, 'blocks')}"
+
+
+def is_there_enough_memory(events):
+    starts = [e for e in events if e["event"] == "process.start"]
+    if not starts:
+        return "the keyboard has not started yet"
+    limit = starts[-1].get("limit_mb")
+    return f"limit {limit:.0f} MB, needed {NEEDED_MEMORY}" if limit else "no limit known, as in a simulator"
+
+
+def numbers(events, name):
+    return ", ".join(f"{e[name]:,.0f}" for e in events) or "none yet"
+
+
+def does_the_model_stay_outside(events):
+    place = max((i for i, e in enumerate(events) if e["event"] == "text.ready"), default=None)
+    if place is None:
+        return "no text yet"
+    text = events[place]
+    # The start of the keyboard that wrote this text. It can be missing, because old events are deleted.
+    start = next((e for e in reversed(events[:place]) if e["event"] == "process.start"), {})
+    answer = f"{text['neural_engine_mb']:.0f} MB on the Neural Engine, wanted 100 or more"
+    if start:
+        answer += f". The keyboard uses {text['used_mb'] - start['used_mb']:.0f} MB more than at its start, wanted under 60"
+    if "limit_mb" in start:
+        answer += f". At its peak, {start['limit_mb'] - text['peak_mb']:.0f} MB were left, wanted 40 or more"
+    return answer
+
+
+def is_the_prepared_copy_used(events):
+    loads = [e for e in events if e["event"] == "model.loaded"]
+    failed = [e["reason"] for e in events if e["event"] == "model.failed"]
+    answer = f"loaded in {numbers(loads[-5:], 'ms')} ms, wanted under 2,000 after the first time. Failed: {len(failed) or 'never'}"
+    return answer + (f", the last time because {failed[-1]}" if failed else "")
+
+
+def is_it_quick(texts):
+    return (f"text {numbers(texts, 'ms')} ms after the last sound, wanted under 700. "
+            f"Slowest live text {numbers(texts, 'slowest_read_ms')} ms, wanted under 2,000")
+
+
+def is_it_stable(events):
+    start = max((i for i, e in enumerate(events) if e["event"] == "process.start"), default=0)
+    endings = events[start].get("endings", 0)
+    texts = [e for e in events[start:] if e["event"] == "text.ready"]
+    failed = sum(e["event"] == "text.failed" for e in events[start:])
+    return (f"{len(texts)} dictations since the keyboard started the last time. Without a text because of an error: {failed}. "
+            f"Before that start, iOS had ended it {endings:.0f} times in a row")
+
+
+def does_its_memory_grow(events):
+    """Compares moments in which nothing happens: the keyboard has just gone."""
+    start = max((i for i, e in enumerate(events) if e["event"] == "process.start"), default=0)
+    gone = [e for e in events[start:] if e["event"] == "keyboard.hidden" and "used_mb" in e]
+    if len(gone) < 2:
+        return "used too little"
+    every = max(1, len(gone) // 8)
+    views = max((e.get("controllers", 0) for e in events[start:]), default=0)
+    warnings = sum(e["event"] == "memory.warning" for e in events[start:])
+    return (f"after {len(gone)} openings, {' '.join(format(e['used_mb'], '.1f') for e in gone[::every])} MB. "
+            f"Most views at once: {views:.0f}. Warnings from iOS: {warnings}")
+
+
+def is_the_silence_level_right(texts):
+    return "; ".join(f"{e['loudest_level']:.4f} with {e['words']:.0f} words" for e in texts) or "no text yet"
+
+
+def does_the_effect_run_smoothly(effects):
+    looks = {f"{e['effect']}, {e['size']}, {'with' if e['preview'] else 'without'} a preview" for e in effects}
+    late = sum(e["late"] for e in effects) / max(1, sum(e["pictures"] for e in effects))
+    heat = ["none", "a little", "much", "too much"][int(max((e.get("heat", 0) for e in effects), default=0))]
+    return (f"longest time between two pictures {numbers(effects, 'longest_gap_ms')} ms, late {late:.1%}. {'; '.join(sorted(looks))}. "
+            f"Heat: {heat}. Saving power: {'yes' if any(e.get('low_power') for e in effects) else 'no'}")
+
+
+def can_it_read_the_field(events):
+    """Who reads the text field while iOS swaps it ends the keyboard. So the keyboard waits until the swap is over."""
+    ends = [e for e in events if "field_swaps" in e][-10:]
+    longest = max((e["longest_swap_ms"] for e in ends), default=0)
+    return f"swaps during the last dictations: {numbers(ends, 'field_swaps')}. The longest took {longest:.0f} ms, wanted under 1,000"
+
+
+folder = sys.argv[2] if sys.argv[1:2] == ["--folder"] else fetch()
+keyboard = read(folder, "keyboard")
+if not keyboard:
+    sys.exit(f"error: no events of the keyboard in {folder}. Was it used, and does it have Full Access?")
+start = next((e for e in reversed(keyboard) if e["event"] == "process.start"), {})
+print(f"{start.get('device')}, {start.get('system')}, build {start.get('build')}, {len(keyboard)} events in {folder}")
+print("Q2 Does the keyboard hear?", can_it_hear(keyboard))
+print("Does sound get lost?", does_sound_get_lost(keyboard))
+print("Q3 Is there enough memory?", is_there_enough_memory(keyboard))
+latest = [e for e in keyboard if e["event"] == "text.ready"][-6:]
+print("Q4 Does the model stay outside the keyboard's memory?", does_the_model_stay_outside(keyboard))
+print("Q5 Is the prepared copy used?", is_the_prepared_copy_used(keyboard))
+print("Q6 Is it quick?", is_it_quick(latest))
+print("Q7 Is it stable?", is_it_stable(keyboard))
+print("Does its memory grow?", does_its_memory_grow(keyboard))
+print("Can it read the text field?", can_it_read_the_field(keyboard))
+print("How many words does the clean-up take out?", numbers([e for e in latest if "cleaned" in e], "cleaned"))
+print("Does the effect run smoothly?", does_the_effect_run_smoothly([e for e in keyboard if e["event"] == "effect.ended"][-6:]))
+print("Q9 Is the silence level right? It is 0.0013. The last ones had", is_the_silence_level_right(latest))

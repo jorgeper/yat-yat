@@ -1,0 +1,211 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
+<script>
+// Records for the keyboard, see WebMicrophone.swift.
+//
+// Every recording has a number, and every message carries it. `wanted` is the recording that the keyboard wants
+// now, 0 for none. Opening a microphone takes up to two seconds, so `wanted` is checked after each wait.
+let wanted = 0
+let current = null       // {n, screen, heard, stream, context, node}
+let opening = null       // {n, screen, parts}: what `startRecording` has acquired so far
+let spare = null         // {parts, opened}: a microphone that is open before anybody needs it, or a promise of it
+let readiness = 0        // how many seconds, and 0 for not at all
+let lastSignOfLife = 0
+
+const send = (type, n, values) => webkit.messageHandlers.microphone.postMessage({type, n, ...values})
+const wait = ms => new Promise(done => setTimeout(done, ms))
+
+// Listing the microphones wakes Apple's sound process without opening one. A page that cannot answer would also
+// hang later, so the keyboard replaces it.
+async function hello() {
+  const canRecord = !!(navigator.mediaDevices?.getUserMedia && window.AudioContext)  // both are missing in Lockdown Mode
+  if (canRecord) await navigator.mediaDevices.enumerateDevices().catch(() => {})
+  send('ready', 0, {canRecord})
+}
+
+// Everything that takes time before the first sound. `parts` gets what is open so far, so that somebody else can release
+// it at any time: in a page that nobody sees any more, the sound never begins, and this would wait for ever.
+async function openMicrophone(parts) {
+  const check = () => { if (parts.isReleased) throw {name: 'released'} }
+  try {
+    // Without echo cancellation, an iPhone Duo delivers silence: at most 0.0002, where speech reaches 0.9 with it.
+    parts.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: true}})
+    check()
+    if (parts.stream.getAudioTracks()[0].muted) throw {name: 'taken'}
+    // Before the microphone, this would ask iOS for playing sound, and iOS would have to change all of it a moment later.
+    parts.context = new AudioContext()
+    await parts.context.resume()
+    check()
+    parts.node = parts.context.createScriptProcessor(2048, 1, 1)
+    parts.context.createMediaStreamSource(parts.stream).connect(parts.node)
+    parts.node.connect(parts.context.destination)
+    return parts
+  } catch (error) {
+    release(parts)
+    throw error
+  }
+}
+
+// Opens the microphone when the keyboard appears, and keeps it open for a while after each recording. What it hears
+// before a recording begins goes nowhere, not even to the keyboard.
+function prepare(seconds) {
+  readiness = seconds
+  signOfLife()
+  if (wanted || current || spare) return
+  const began = performance.now(), parts = {}, opened = openMicrophone(parts)
+  keep(parts, opened)
+  opened.then(() => send('prepared', 0, {ms: Math.round(performance.now() - began)}), () => {})
+}
+
+function keep(parts, opened) {
+  const microphone = spare = {parts, opened}
+  send('spare', 0, {isThere: true})
+  opened.catch(() => drop(microphone))  // a tap tries again, and then the keyboard says what is wrong
+  setTimeout(() => drop(microphone), readiness * 1000)
+}
+
+function drop(microphone) {
+  if (!microphone || spare !== microphone) return
+  spare = null
+  release(microphone.parts)
+  send('spare', 0, {isThere: false})
+}
+
+// The keyboard has gone.
+function rest() {
+  readiness = 0
+  drop(spare)
+  abandonOpening()
+}
+
+// A suspended AudioContext may never resume. Release its stream and screen lock without waiting for it.
+function abandonOpening() {
+  if (!opening) return
+  const {n, screen, parts} = opening
+  opening = null
+  wanted = 0
+  if (parts) release(parts)
+  release({screen})
+  send('closed', n, {reason: 'stopped while opening'})
+}
+
+// The spare microphone, if it still works. A call can have taken it.
+async function takeSpare() {
+  if (!spare) return {}
+  const {opened} = spare
+  spare = null
+  send('spare', 0, {isThere: false})
+  const microphone = await opened.catch(() => null)
+  if (!microphone) return {}
+  const [track] = microphone.stream.getAudioTracks(), {state} = microphone.context
+  const trouble = track.muted ? 'muted' : track.readyState === 'live' ? state : 'ended'
+  if (trouble === 'running') return {microphone}
+  release(microphone)
+  return {trouble}
+}
+
+// `seconds`: how long the microphone stays open after the recording.
+async function startRecording(n, seconds) {
+  const began = performance.now()
+  abandonOpening()
+  wanted = n
+  readiness = seconds
+  signOfLife()
+  if (current) close(current, 'replaced')
+  // Keeps the screen on. A second later, iOS no longer sees the tap behind this and refuses it.
+  const screen = navigator.wakeLock?.request('screen')
+  screen?.then(() => send('screen', n, {staysOn: true}), error => send('screen', n, {staysOn: false, reason: error.name}))
+  const attempt = opening = {n, screen, parts: spare?.parts}
+  let microphone, trouble, wasPrepared
+  try {
+    ({microphone, trouble} = await takeSpare())
+    wasPrepared = !!microphone
+    if (!microphone && wanted === n && opening === attempt) microphone = await openMicrophone(attempt.parts = {})
+  } catch (error) {
+    if (opening !== attempt) return
+    opening = null
+    wanted = 0
+    release({screen})
+    return send('failed', n, {reason: error.name})
+  }
+  if (opening !== attempt) return
+  opening = null
+  if (wanted !== n) {
+    release({...microphone, screen})
+    return send('closed', n, {reason: 'stopped while opening'})
+  }
+  const heard = {blocks: 0, empty: 0, missing: 0, loudest: 0, quiet: 0}
+  const recording = current = {n, screen, heard, ...microphone}
+  recording.node.onaudioprocess = ({inputBuffer, playbackTime}) => {
+    const samples = inputBuffer.getChannelData(0)
+    send('sound', n, {rate: inputBuffer.sampleRate, samples: encode(samples)})
+    count(heard, samples, inputBuffer.duration, playbackTime)
+  }
+  const [track] = recording.stream.getAudioTracks()
+  track.onended = () => close(recording, 'microphone ended')
+  send('opened', n, {wasPrepared, trouble, ms: Math.round(performance.now() - began)})
+}
+
+async function stopRecording(n) {
+  if (wanted !== n) return
+  wanted = 0
+  const recording = current
+  if (recording?.n !== n) return       // still opening: startRecording closes it
+  // The last syllable is still on its way here, unless nobody has spoken for a while.
+  for (const end = performance.now() + 200; recording.heard.quiet < 4 && performance.now() < end;) await wait(10)
+  close(recording, 'stopped')
+}
+
+function close(recording, reason) {
+  if (current !== recording) return
+  current = null
+  const {n, screen, heard, ...microphone} = recording
+  microphone.node.onaudioprocess = null
+  microphone.stream.getAudioTracks()[0].onended = null
+  const isKept = readiness > 0 && reason === 'stopped'
+  release({screen, ...(isKept ? {} : microphone)})
+  if (isKept) keep(microphone, Promise.resolve(microphone))
+  send('closed', n, {reason, blocks: heard.blocks, empty: heard.empty, missing: Math.round(1000 * heard.missing)})
+}
+
+function release(parts) {
+  parts.isReleased = true
+  parts.context?.close().catch(() => {})
+  parts.stream?.getTracks().forEach(track => { track.onended = null; track.stop() })
+  parts.screen?.then(lock => lock.release(), () => {})
+}
+
+// `missing` is the time whose sound never came, because the page was too late for it. WebKit does not wait for a page.
+function count(heard, samples, duration, time) {
+  const loudest = samples.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0)
+  if (heard.blocks > 0) heard.missing += time - heard.time - duration
+  heard.time = time
+  heard.blocks += 1
+  if (loudest === 0) heard.empty += 1
+  heard.loudest = Math.max(heard.loudest, loudest)
+  heard.quiet = isQuiet(loudest, heard.loudest) ? heard.quiet + 1 : 0
+}
+
+// A voice reaches 0.24 and more. The rest is the room, which is louder by day.
+function isQuiet(loudest, voice) { return loudest < Math.max(0.004, voice * 0.03) }
+
+function encode(samples) {
+  const pcm = new Int16Array(samples.length)
+  for (let i = 0; i < samples.length; i++) pcm[i] = Math.max(-1, Math.min(1, samples[i])) * 32767
+  return btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)))
+}
+
+function signOfLife() { lastSignOfLife = performance.now() }
+
+setInterval(() => {
+  // A call or Siri suspends the sound. Only a new start brings it back.
+  const {context} = current ?? spare?.parts ?? {}
+  if (context && context.state !== 'running') context.resume().catch(() => {})
+  // iOS can end the keyboard at any time. Nobody else would close the microphone then.
+  if (performance.now() - lastSignOfLife < 3000) return
+  wanted = 0
+  rest()
+  if (current) close(current, 'no sign of life')
+}, 250)
+</script>

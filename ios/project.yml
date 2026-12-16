@@ -1,0 +1,112 @@
+# The Xcode project is made from this file by `xcodegen` and is not committed.
+name: YatYat
+options:
+  deploymentTarget: {iOS: "27.2"}
+configFiles: {Debug: project.xcconfig, Release: project.xcconfig}
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # The simulator needs no account, but without a signature it ignores the App Group.
+    "CODE_SIGN_IDENTITY[sdk=iphonesimulator*]": "-"
+    "DEVELOPMENT_TEAM[sdk=iphonesimulator*]": ""
+packages:
+  Core: {path: Core}
+  ISEmojiView: {path: Vendor/ISEmojiView}
+targets:
+  YatYat:
+    type: application
+    platform: iOS
+    sources: [App, Look, Licenses, models.json]
+    dependencies:
+      - target: Keyboard
+      - {package: Core, product: YatCore}
+      - {package: Core, product: YatDownload}
+      - {package: Core, product: YatEffects}
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Yat Yat
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SharedFolder: $(SHARED_FOLDER)
+        CADisableMinimumFrameDurationOnPhone: true  # otherwise at most 60 pictures a second
+        NSMicrophoneUsageDescription: &microphone Yat Yat turns what you say into text. The sound stays on this iPhone.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}  # for the tests
+        CFBundleURLTypes: [{CFBundleURLSchemes: [yatyat]}]  # for a key of the keyboard
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    entitlements: &entitlements
+      path: App/YatYat.entitlements
+      properties:
+        com.apple.security.application-groups: [$(SHARED_FOLDER)]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+  Keyboard:
+    type: app-extension
+    platform: iOS
+    sources: [Keyboard, Look]
+    dependencies:
+      - {package: Core, product: YatCore}
+      - {package: Core, product: YatEffects}
+      - {package: ISEmojiView, product: ISEmojiView}
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Yat Yat
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SharedFolder: $(SHARED_FOLDER)
+        CADisableMinimumFrameDurationOnPhone: true  # otherwise at most 60 pictures a second
+        # WebKit refuses a keyboard that lacks this text itself, whatever the app says.
+        NSMicrophoneUsageDescription: *microphone
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: KeyboardViewController
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: en-US
+            RequestsOpenAccess: true
+    entitlements: *entitlements
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboard
+      APPLICATION_EXTENSION_API_ONLY: YES
+  KeyboardTests:
+    type: bundle.unit-test
+    platform: iOS
+    # iOS cannot load a keyboard into a test, so the tests run inside the app with the files they need.
+    sources:
+      - KeyboardTests
+      - Look
+      - path: Keyboard
+        excludes: [Info.plist, "*.entitlements"]
+    dependencies:
+      - target: YatYat
+      - {package: Core, product: YatCore}
+      - {package: Core, product: YatEffects}
+      - {package: ISEmojiView, product: ISEmojiView}
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).keyboardtests
+      GENERATE_INFOPLIST_FILE: YES
+  UITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{target: YatYat}]
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).uitests
+      GENERATE_INFOPLIST_FILE: YES
+schemes:
+  YatYat:
+    build:
+      targets: {YatYat: all, KeyboardTests: [test], UITests: [test]}
+    test:
+      targets: [KeyboardTests, UITests]
