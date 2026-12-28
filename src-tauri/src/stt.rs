@@ -118,23 +118,80 @@ impl LoadedModel {
             .transcribe_with(
                 &with_noise_floor(samples),
                 &ParakeetParams {
-                    timestamp_granularity: Some(TimestampGranularity::Word),
+                    // Not Word: the crate's own grouping loses the space in
+                    // front of a number (see `words_from_tokens`).
+                    timestamp_granularity: Some(TimestampGranularity::Token),
                     ..Default::default()
                 },
             )
             .map_err(|e| anyhow::anyhow!("parakeet inference: {e}"))?;
-        Ok(Some(
-            result
-                .segments
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| Word {
-                    start: s.start,
-                    end: s.end,
-                    text: s.text,
-                })
-                .collect(),
-        ))
+        let tokens = result.segments.unwrap_or_default();
+        Ok(Some(words_from_tokens(
+            tokens.iter().map(|t| (t.start, t.end, t.text.as_str())),
+        )))
+    }
+}
+
+/// Group Parakeet's tokens, as (start, end, text), into words. A token that
+/// begins with a space begins a word; every other token continues the last.
+///
+/// The model writes a number as a space on its own followed by its digits
+/// (" ", "2", "5", "0"). transcribe-rs drops that lone space when it groups
+/// words, which glued every number to the word before it: "a timeout of250".
+/// Here a lone space makes the next token begin a word.
+fn words_from_tokens<'a>(tokens: impl Iterator<Item = (f32, f32, &'a str)>) -> Vec<Word> {
+    let space = |c: char| c.is_whitespace() || c == '\u{2581}';
+    let mut words: Vec<Word> = Vec::new();
+    let mut begin = true;
+    for (start, end, token) in tokens {
+        let text = token.trim_matches(space);
+        if text.is_empty() {
+            begin = true;
+            continue;
+        }
+        match words.last_mut() {
+            Some(word) if !begin && !token.starts_with(space) => {
+                word.text.push_str(text);
+                word.end = end;
+            }
+            _ => words.push(Word { start, end, text: text.to_string() }),
+        }
+        begin = false;
+    }
+    words
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    fn words(tokens: &[&str]) -> Vec<Word> {
+        words_from_tokens(
+            tokens
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i as f32, i as f32 + 1.0, *t)),
+        )
+    }
+
+    // R53: a number keeps the space before it.
+    #[test]
+    fn r53_a_lone_space_begins_a_word() {
+        let got = words(&[" time", "out", " to", " ", "2", "5", "0", " m", "s", "."]);
+        let text: Vec<&str> = got.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, ["timeout", "to", "250", "ms."]);
+        // Timed by its own tokens, not by the space before it.
+        assert_eq!((got[2].start, got[2].end), (4.0, 7.0));
+    }
+
+    #[test]
+    fn r53_other_words_group_as_before() {
+        let got = words(&["Yes", ",", " go", " a", "head", "."]);
+        let text: Vec<&str> = got.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(text, ["Yes,", "go", "ahead."]);
+        // A trailing space adds nothing, and either space mark counts.
+        assert_eq!(words(&["\u{2581}a", "\u{2581}", "4", " "]).len(), 2);
+        assert!(words(&[]).is_empty());
     }
 }
 
