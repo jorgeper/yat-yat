@@ -106,7 +106,7 @@ fn main() -> anyhow::Result<()> {
                 // sent, and what each preview cost against re-reading the
                 // whole recording so far.
                 use yatyat_lib::chunking::{
-                    context_start, next_chunk, preview_text, stitch, to_absolute,
+                    next_chunk, pass_start, preview_text, stitch, to_absolute,
                 };
                 let no_words = || anyhow::anyhow!("--live needs word timestamps (parakeet)");
                 // YATYAT_LIVE_SKIP_WHOLE=1 skips timing the old whole-recording
@@ -116,6 +116,7 @@ fn main() -> anyhow::Result<()> {
                 // pass took: the app cannot look again while one is running.
                 let poll = (yatyat_lib::live::PREVIEW_POLL.as_secs_f64() * 16_000.0) as usize;
                 let mut committed = 0usize;
+                let mut start = 0usize;
                 let mut words = Vec::new();
                 let mut next_preview = 0usize;
                 let mut filter = yatyat_lib::chunking::PreviewFilter::default();
@@ -129,13 +130,14 @@ fn main() -> anyhow::Result<()> {
                 let mut reading: Option<yatyat_lib::chunking::TailReading> = None;
                 let mut seen = poll;
                 while seen <= samples.len() {
-                    let start = context_start(committed);
                     let buf = &samples[start..seen];
                     if let Some(chunk) = next_chunk(buf, committed - start) {
                         let t = std::time::Instant::now();
-                        let pass = model.transcribe_words(&buf[..chunk.end])?.ok_or_else(no_words)?;
+                        let pass = model.transcribe_words(&buf[..chunk.keep_to])?.ok_or_else(no_words)?;
                         stitch(&mut words, to_absolute(pass, start), committed as f32 / 16_000.0);
-                        committed = start + chunk.keep_to;
+                        let cut = start + chunk.keep_to;
+                        start = pass_start(committed, cut);
+                        committed = cut;
                         reading = None;
                         eprintln!("{:>6.2}s  cut at {:.2}s", seen as f64 / 16_000.0, committed as f64 / 16_000.0);
                         seen += (t.elapsed().as_secs_f64() * 16_000.0) as usize;
@@ -198,7 +200,6 @@ fn main() -> anyhow::Result<()> {
                 // still have to transcribe, and whether a reading taken while
                 // recording spares it.
                 let seam = committed as f32 / 16_000.0;
-                let start = context_start(committed);
                 let t = std::time::Instant::now();
                 let pass = model.transcribe_words(&samples[start..])?.ok_or_else(no_words)?;
                 let fresh_time = t.elapsed();
@@ -242,21 +243,18 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             let text = if chunked {
-                use yatyat_lib::chunking::{
-                    context_start, stitch, to_absolute, words_text, CONTEXT_AFTER_SECS,
-                };
-                let after = (CONTEXT_AFTER_SECS * 16_000.0) as usize;
+                use yatyat_lib::chunking::{pass_start, stitch, to_absolute, words_text};
                 let no_words = || anyhow::anyhow!("--chunked needs word timestamps (parakeet)");
                 let cuts = yatyat_lib::chunking::plan_cuts(&samples, 0.25);
                 let mut transcript = Vec::new();
-                let mut from = 0;
+                let (mut from, mut start) = (0, 0);
                 let t1 = std::time::Instant::now();
                 for &cut in &cuts {
-                    let start = context_start(from);
                     let words = model
-                        .transcribe_words(&samples[start..cut + after])?
+                        .transcribe_words(&samples[start..cut])?
                         .ok_or_else(no_words)?;
                     stitch(&mut transcript, to_absolute(words, start), from as f32 / 16_000.0);
+                    start = pass_start(from, cut);
                     from = cut;
                 }
                 let chunk_time = t1.elapsed();
@@ -265,7 +263,6 @@ fn main() -> anyhow::Result<()> {
                     Some(model.transcribe(&samples)?)
                 } else {
                     if from < samples.len() {
-                        let start = context_start(from);
                         let mut tail = samples[start..].to_vec();
                         if tail.len() < yatyat_lib::audio::MIN_SAMPLES {
                             tail.resize(yatyat_lib::audio::MIN_SAMPLES, 0.0);

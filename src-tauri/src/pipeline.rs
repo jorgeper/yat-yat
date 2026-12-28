@@ -479,10 +479,12 @@ fn chunk_loop(
             return;
         }
         let state = app.state::<AppState>();
-        let committed = progress.lock().unwrap().committed;
-        // The engine also gets the audio just before the last cut and just
-        // after the new one, so chunk edges are punctuated in context.
-        let start = crate::chunking::context_start(committed);
+        // The engine also gets the chunk before the last cut, so chunk edges
+        // are punctuated in context.
+        let (committed, start) = {
+            let progress = progress.lock().unwrap();
+            (progress.committed, progress.pass_start)
+        };
         if level_start != start {
             levels.clear();
             level_start = start;
@@ -567,7 +569,7 @@ fn chunk_loop(
             return;
         }
         let Some(buf) = state.recorder.snapshot_from_16k(start) else { return };
-        let Some(window) = buf.get(..chunk.end) else { return };
+        let Some(window) = buf.get(..chunk.keep_to) else { return };
         match state.transcribe_words(&app, window) {
             Ok(words) => {
                 let mut progress = progress.lock().unwrap();
@@ -577,6 +579,7 @@ fn chunk_loop(
                     committed as f32 / 16_000.0,
                 );
                 progress.committed = start + chunk.keep_to;
+                progress.pass_start = crate::chunking::pass_start(committed, progress.committed);
                 progress.chunks += 1;
                 progress.reading = None; // it was read before this cut
                 // Preview again on the next tick: the text on screen was
@@ -860,9 +863,9 @@ fn transcribe_tail(
     if let Some(reading) = reading {
         crate::chunking::stitch(&mut transcript, reading.words, committed as f32 / 16_000.0);
     } else if committed < samples.len() {
-        // Like every chunk, the tail goes to the engine with the audio just
-        // before its cut as context, and is stitched onto what came before.
-        let start = crate::chunking::context_start(committed);
+        // Like every chunk, the tail goes to the engine with the chunk before
+        // it as context, and is stitched onto what came before.
+        let start = chunked.pass_start.min(committed);
         // Tiny buffers make STT engines misbehave — same floor the recorder
         // applies to a whole short recording.
         let mut padded;

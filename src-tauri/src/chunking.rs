@@ -13,9 +13,9 @@
 //! capitalizes its first word and ends it with a period whether or not a
 //! sentence really starts or stops there (measured on real dictation:
 //! "…ask them to Review the draft. So that we…"). So each chunk is handed
-//! to the engine with context — a little audio before it and after it — so
-//! consecutive passes overlap around each cut. The passes are then stitched
-//! on the words they agree on inside that overlap ([`stitch`]), not on
+//! to the engine together with the chunk before it ([`pass_start`]), and
+//! consecutive passes overlap. The passes are then stitched on the words
+//! they agree on just before the cut ([`stitch`]), not on
 //! timestamps alone: word timings shift by a few hundred ms between passes,
 //! and a purely time-based seam was measured to drop and duplicate words.
 //!
@@ -42,13 +42,15 @@ const RELAXED_PAUSE_MS: usize = 250;
 pub const FORCE_AFTER_SECS: f32 = 30.0;
 const FORCE_WINDOW_MS: usize = 200;
 
-/// Audio handed to the engine before a chunk, so it knows whether the
-/// chunk's first word starts a sentence.
+/// How far before a cut two passes' words are compared when they are
+/// stitched, and how much audio before it sets what "loud" means.
 pub const CONTEXT_BEFORE_SECS: f32 = 2.0;
-/// Audio handed to the engine after a chunk, so it knows whether the chunk's
-/// last word ends one. A cut is only taken once this much audio exists
-/// beyond it.
+/// A cut is only taken once this much audio exists beyond it: a longer pause
+/// may still be coming. The engine is not given this audio ([`pass_start`]).
 pub const CONTEXT_AFTER_SECS: f32 = 1.5;
+/// A pass starts one chunk early only when that chunk is no longer than
+/// this: more audio costs more, and the engine skips more in long audio.
+pub const MAX_LEAD_SECS: f32 = 10.0;
 
 /// Frames quieter than this fraction of the stretch's loud level are silence.
 const SILENCE_RATIO: f32 = 0.15;
@@ -147,8 +149,23 @@ fn cut_from_levels(rms: &[f32], sample_count: usize) -> Option<usize> {
     Some((quietest.1 + window / 2) * FRAME)
 }
 
-/// Where the engine's view of the next chunk starts: the last cut, minus the
-/// context before it.
+/// Where the pass after the cut at `cut` starts: at the cut before it, or at
+/// `cut` itself when that one is more than [`MAX_LEAD_SECS`] back.
+///
+/// A pass starts and ends at a cut, in a pause, and never at a fixed distance
+/// from one. Parakeet skips whole sentences of a pass that begins or ends in
+/// the middle of a word: with 2 s of audio before each chunk and 1.5 s after
+/// it, half the words of twelve 45 s readings went missing (docs/ARCHITECTURE.md).
+pub fn pass_start(previous_cut: usize, cut: usize) -> usize {
+    if cut.saturating_sub(previous_cut) <= (MAX_LEAD_SECS * RATE as f32) as usize {
+        previous_cut.min(cut)
+    } else {
+        cut
+    }
+}
+
+/// Where the audio that sets what "loud" means starts: a little before the
+/// last cut.
 pub fn context_start(committed: usize) -> usize {
     committed.saturating_sub((CONTEXT_BEFORE_SECS * RATE as f32) as usize)
 }
@@ -281,25 +298,24 @@ impl SilenceWatch {
 }
 
 /// One chunk ready to transcribe, as sample indices into the buffer given to
-/// [`next_chunk`]: hand the engine `[..end]`, keep the words inside
-/// `[keep_from..keep_to]`. `keep_to` is the new cut.
+/// [`next_chunk`]: hand the engine `[..keep_to]`, keep the words from
+/// `keep_from` on. `keep_to` is the new cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chunk {
     pub keep_from: usize,
     pub keep_to: usize,
-    pub end: usize,
 }
 
 /// The next chunk to transcribe, if the audio so far holds one. `buf` is
-/// everything captured from [`context_start`] of the last cut onward, and
-/// `lead` is how much of its start is that context (already transcribed).
+/// everything captured from [`pass_start`] of the last cut onward, and
+/// `lead` is how much of its start is already transcribed.
 /// A cut is only taken when [`CONTEXT_AFTER_SECS`] of audio exists past it.
 pub fn next_chunk(buf: &[f32], lead: usize) -> Option<Chunk> {
     let pending = buf.get(lead..)?;
     let after = (CONTEXT_AFTER_SECS * RATE as f32) as usize;
     let searchable = pending.len().checked_sub(after)?;
     let cut = find_cut(&pending[..searchable])?;
-    Some(Chunk { keep_from: lead, keep_to: lead + cut, end: lead + cut + after })
+    Some(Chunk { keep_from: lead, keep_to: lead + cut })
 }
 
 pub(crate) fn next_chunk_levels(levels: &[f32], sample_count: usize, lead: usize) -> Option<Chunk> {
@@ -310,7 +326,6 @@ pub(crate) fn next_chunk_levels(levels: &[f32], sample_count: usize, lead: usize
     Some(Chunk {
         keep_from: lead,
         keep_to: lead + cut,
-        end: lead + cut + after,
     })
 }
 
@@ -335,17 +350,18 @@ fn at(word: &Word) -> f32 {
 const SAME_WORD_SECS: f32 = 1.0;
 
 /// Append the next pass's words to the transcript so far. Both are in
-/// absolute recording time; `seam_secs` is the cut between them. `acc` runs
-/// past the cut (its pass had context after it) and `next` starts before it
-/// (context before), so around the seam both passes transcribed the same
-/// audio.
+/// absolute recording time; `seam_secs` is the cut between them. `next`
+/// usually starts one chunk before it ([`pass_start`]), so before the seam
+/// both passes transcribed the same audio.
 ///
 /// The two passes are aligned on the words they agree on in that overlap
 /// (longest common subsequence). A word both heard is kept once. A word
 /// only one pass heard is kept if that pass is the authority for its side
 /// of the cut: `acc` before the cut, `next` after it — each word comes from
-/// the pass that saw the most audio around it. With nothing in common this
-/// degrades to splitting at the cut by word start time.
+/// the pass that saw the most audio around it. The last word before the cut
+/// is spelled as `next` has it: `acc`'s pass ended right there, and closes
+/// with a full stop whether or not the sentence does. With nothing in common
+/// this degrades to splitting at the cut by word start time.
 pub fn stitch(acc: &mut Vec<Word>, next: Vec<Word>, seam_secs: f32) {
     let lo = seam_secs - CONTEXT_BEFORE_SECS;
     let hi = seam_secs + CONTEXT_AFTER_SECS;
@@ -385,6 +401,7 @@ pub fn stitch(acc: &mut Vec<Word>, next: Vec<Word>, seam_secs: f32) {
     pairs.push((a.len(), b_to)); // sentinel: flush what follows the last match
 
     let before = |w: &Word| at(w) < seam_secs;
+    let last_before = tail.iter().rposition(before);
     let (mut ia, mut jb) = (0, 0);
     for (i, j) in pairs {
         // Words only one pass heard, between two agreed words.
@@ -392,8 +409,13 @@ pub fn stitch(acc: &mut Vec<Word>, next: Vec<Word>, seam_secs: f32) {
         acc.extend(next[jb..j].iter().filter(|w| !before(w)).cloned());
         // The agreed word itself, from the pass that owns its side.
         if i < a.len() {
-            let word = if before(&tail[i]) { &tail[i] } else { &next[j] };
-            acc.push(word.clone());
+            acc.push(if Some(i) == last_before {
+                Word { text: next[j].text.clone(), ..tail[i].clone() }
+            } else if before(&tail[i]) {
+                tail[i].clone()
+            } else {
+                next[j].clone()
+            });
         }
         ia = i + 1;
         jb = j + 1;
@@ -813,10 +835,9 @@ mod tests {
             secs(chunk.keep_to)
         );
         assert!(
-            (secs(chunk.end - chunk.keep_to) - CONTEXT_AFTER_SECS).abs() < 0.01,
-            "the engine gets the context after the cut"
+            secs(later.len() - chunk.keep_to) >= CONTEXT_AFTER_SECS,
+            "the cut waited for the audio after it"
         );
-        assert!(chunk.end <= later.len());
         // A lead past the buffer is None, not a panic.
         assert_eq!(next_chunk(&later, later.len() + 1), None);
     }
@@ -836,9 +857,13 @@ mod tests {
             assert_eq!(window.len() > PAUSE_SAMPLES &&
                 quiet_levels(&levels, window.len().saturating_sub(PAUSE_SAMPLES)), ends_in_pause(window));
             if let Some(chunk) = next {
-                committed = start + chunk.keep_to;
-                start = context_start(committed);
-                levels.clear();
+                let cut = start + chunk.keep_to;
+                let from = pass_start(committed, cut);
+                committed = cut;
+                if from != start {
+                    start = from;
+                    levels.clear();
+                }
             }
         }
         assert!(committed > 0);
@@ -849,6 +874,45 @@ mod tests {
         assert_eq!(context_start(0), 0);
         assert_eq!(context_start(RATE), 0);
         assert_eq!(context_start(10 * RATE), 8 * RATE);
+    }
+
+    // R54: a pass starts at a cut, never at a fixed distance from one.
+    #[test]
+    fn r54_a_pass_starts_at_the_cut_before_or_at_its_own() {
+        // The chunk before is short enough: read it again, whole.
+        assert_eq!(pass_start(0, 6 * RATE), 0);
+        assert_eq!(pass_start(7 * RATE, 13 * RATE), 7 * RATE);
+        assert_eq!(pass_start(5 * RATE, 15 * RATE), 5 * RATE);
+        // Too long: start at the cut itself, not somewhere inside the chunk.
+        assert_eq!(pass_start(5 * RATE, 15 * RATE + 1), 15 * RATE + 1);
+        assert_eq!(pass_start(0, 0), 0);
+
+        // Over a whole recording, every pass begins and ends in a pause.
+        let sentence = |s: f32| cat(&[speech(s), silence(0.8)]);
+        let audio = cat(&[sentence(5.0), sentence(7.0), sentence(12.0), sentence(6.0), speech(3.0)]);
+        let quiet = |i: usize| i == 0 || frame_rms(&audio[i - FRAME..i + FRAME]).iter().all(|&r| r < 0.01);
+        let cuts = plan_cuts(&audio, 0.25);
+        assert_eq!(cuts.len(), 4, "{cuts:?}");
+        let mut before = 0;
+        for cut in cuts {
+            assert!(quiet(cut) && quiet(pass_start(before, cut)));
+            before = cut;
+        }
+    }
+
+    // R55: the full stop a pass puts at its end does not survive when the
+    // next pass, which heard what follows, has none.
+    #[test]
+    fn r55_the_last_word_before_a_cut_is_spelled_by_the_later_pass() {
+        let mut acc = words(&[(7.0, "look"), (7.5, "at"), (8.0, "the"), (8.5, "page.")]);
+        let next = words(&[(7.1, "Look"), (7.6, "at"), (8.1, "the"), (8.6, "page"), (10.2, "because"), (10.8, "it.")]);
+        stitch(&mut acc, next, 9.5);
+        assert_eq!(text(&acc), "look at the page because it.");
+        assert_eq!(acc[3].start, 8.5, "its place in time stays");
+        // A last word the later pass did not hear stays as it was.
+        let mut acc = words(&[(8.0, "the"), (8.5, "page.")]);
+        stitch(&mut acc, words(&[(8.1, "The"), (10.2, "Because")]), 9.5);
+        assert_eq!(text(&acc), "the page. Because");
     }
 
     // R33: stitching two overlapping passes into one transcript.

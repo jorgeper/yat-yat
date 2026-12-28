@@ -30,7 +30,7 @@ Right ⌘ (handy-keys event tap)
 | `registry.rs` | Data-driven model catalog (`models.json`) | R7 |
 | `history.rs` | 20-entry ring buffer + retained last WAV | R6 |
 | `audio.rs` | cpal capture worker thread, resampling, WAV IO | resample/WAV tests |
-| `chunking.rs` | Pure pause-finding + overlap stitching for chunked transcription | R28–R30, R32–R33 |
+| `chunking.rs` | Pure pause-finding + overlap stitching for chunked transcription | R28–R30, R32–R33, R54–R55 |
 | `stt.rs` | Engine abstraction (Whisper/Parakeet), `load_path` for CLI | exercised by I1 |
 | `downloader.rs` | Resume-able downloads, SHA-256 verify, tar.gz extract, multi-file models | sha/cancel tests, R34–R35 |
 | `enhance.rs` | Ollama client, warmup, timeout fallback | localhost-guard tests |
@@ -580,15 +580,38 @@ own loud level, so no calibration and no VAD model.
 **Why overlap + stitching** (R32–R33). A chunk transcribed alone gets a
 capital on its first word and a period on its last regardless of the
 sentence (measured on real dictation: a capital and a full stop appeared
-mid-sentence at every cut). So each pass also gets 2 s of audio before its chunk and 1.5 s
-after, and consecutive passes are stitched by aligning the words both
-heard in the overlap (LCS on normalized text + time proximity); a word
-only one pass heard is kept if that pass owns its side of the cut. Two
-engine behaviors shaped this, both measured: word **end** times are
-useless (a word "lasts" until the next one starts, so the word before a
-4 s pause ends 4 s later — position is judged by start time only), and a
-pass often **hallucinates at a truncated window end** (several invented
-words, all stamped with the window's last instant), which is exactly the region the next pass overrides.
+mid-sentence at every cut). So each pass also re-reads the chunk before its
+own, and consecutive passes are stitched by aligning the words both heard
+just before the cut (LCS on normalized text + time proximity); a word
+only one pass heard is kept if that pass owns its side of the cut. The last
+word before a cut is spelled as the later pass has it, because the earlier
+one ended there and closed with a full stop (R55). One engine behavior
+shaped this: word **end** times are useless (a word "lasts" until the next
+one starts, so the word before a 4 s pause ends 4 s later — position is
+judged by start time only).
+
+**A pass starts and ends in a pause** (`pass_start`, R54). It used to get
+2 s of audio before its chunk and 1.5 s after it, whatever was there.
+Parakeet skips whole sentences of a pass that begins or ends inside a word,
+so natural reading with short pauses lost about half its words; synthesized
+speech with clear pauses lost none, which is why the first measurements
+missed it. Now a pass starts at the cut before the last one (at the last
+cut itself when that chunk is longer than 10 s) and ends at its own cut.
+A forced cut, past 30 s without a pause, can still land in a word.
+Wrong words through `transcribe --chunked`, int8, Ryzen 9 7950X3D, against
+LibriSpeech's own texts:
+
+| Set | Fixed 2 s / 1.5 s | From cut to cut |
+| --- | --- | --- |
+| 12 readers, ~45 s each, own pauses (1497 words) | 49.8 % | 2.7 % |
+| 6 readers, ~70 s each (949 words) | 31.3 % | 3.8 % |
+| 20 more readers, ~45 s each (2465 words) | not measured | 2.7 % |
+
+Tried and not used: each chunk alone (as few wrong words, twice as many wrong
+capitals and full stops); starting at a pause 1–8 s before the cut (more
+lost words); and the model repository's December 2026 export, which skips
+less when read in one go but was no better in chunks (3.3 % against 3.0 %
+over 6320 words).
 
 **Scope.** Parakeet only: Whisper pays a fixed ~30 s encoder window per
 pass (≈ 0.85 s on the same machine for a 2.5 s clip), so extra passes

@@ -58,9 +58,11 @@ pub struct ChunkProgress {
     /// Samples (16 kHz) already transcribed — the stop path transcribes only
     /// what comes after.
     pub committed: usize,
+    /// Where the next pass starts (chunking::pass_start): a cut at or before
+    /// `committed`, so it hears what came just before.
+    pub pass_start: usize,
     /// The transcript so far, stitched across chunks, in absolute recording
-    /// time. Runs a little past `committed`: each pass sees context after
-    /// its cut, which the next pass is stitched onto.
+    /// time.
     pub words: Vec<crate::stt::Word>,
     /// How many chunks were transcribed (for the stop-path log line).
     pub chunks: usize,
